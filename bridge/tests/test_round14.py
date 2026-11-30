@@ -212,7 +212,7 @@ def test_auto_mode_never_approves_what_is_never_allowed(sdk_settings, auth, ask_
 
 def test_label_ids():
     assert memory.label_id("Güneş Enerjisi") == "gunes-enerjisi"
-    assert memory.label_id("  İş / Çağrı ") == "is-cagri"
+    assert memory.label_id("  İş / Çağrı ") == "is-cagri"  # noqa: RUF001
     with pytest.raises(ClaudeError):
         memory.label_id("—")
 
