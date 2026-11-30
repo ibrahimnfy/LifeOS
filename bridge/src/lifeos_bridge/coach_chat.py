@@ -37,7 +37,10 @@ from .claude import ClaudeError
 from .config import Settings
 
 STATE_FILE = "chat.json"
-LIMIT_BYTES = 400_000  # transcript size at which the conversation is compacted
+# Transcript size at which the conversation is compacted. A working turn (#211) with web
+# research writes several hundred kilobytes of tool results, so the earlier 400 kB would
+# cut a conversation after one such turn and leave only the summary of it.
+LIMIT_BYTES = 3_000_000
 MAX_SUMMARY = 4000
 MAX_LEARNED = 10
 SUMMARY_FILE = "coach/conversation.md"
@@ -292,9 +295,10 @@ def _public(turn: dict) -> dict:
 
 
 def last_changes(data: dict | None = None) -> dict | None:
-    """The newest turn that changed the memory, unless it was taken back."""
-    turns = (state() if data is None else data).get("turns") or []
-    if not turns or turns[-1].get("undone"):
+    """What the newest working turn changed, unless it changed nothing or was taken back."""
+    data = state() if data is None else data
+    turns = data.get("turns") or []
+    if not turns or turns[-1].get("undone") or turns[-1].get("token") != data.get("last_turn"):
         return None
     return _public(turns[-1])
 
@@ -334,8 +338,19 @@ def close_turn(settings: Settings, before: dict | None, now: datetime) -> dict |
     and commits the bridge made meanwhile (a task added from the phone) are not the
     turn's. A turn that rewrote history gets no undo.
     """
-    if before is None:
-        return None
+    turn = None if before is None else _close_turn(settings, before, now)
+    with _LOCK:
+        data = state()
+        if turn is not None:
+            data["turns"] = [*(data.get("turns") or []), turn][-MAX_TURNS:]
+        # The Undo stands under the newest answer: a turn that changed nothing takes the
+        # earlier turn's Undo off the screen (its token still works).
+        data["last_turn"] = turn and turn["token"]
+        store.write_json(_path(), data)
+    return turn and _public(turn)
+
+
+def _close_turn(settings: Settings, before: dict, now: datetime) -> dict | None:
     folder = settings.ask_dir
     with memory.LOCK:
         left = sorted(_dirty(folder) - set(before["dirty"]))
@@ -352,18 +367,13 @@ def close_turn(settings: Settings, before: dict | None, now: datetime) -> dict |
         if listed.returncode != 0 or not commits:
             return None
         names = memory._git(folder, "diff", "--name-only", before["head"], head)
-        turn = {
+        return {
             "token": secrets.token_urlsafe(12),
             "at": now.isoformat(timespec="seconds"),
             "commits": commits,  # newest first
             "files": len(names.stdout.split("\n")) - 1 if names.returncode == 0 else 0,
             "undone": False,
         }
-    with _LOCK:
-        data = state()
-        data["turns"] = [*(data.get("turns") or []), turn][-MAX_TURNS:]
-        store.write_json(_path(), data)
-    return _public(turn)
 
 
 def undo_turn(settings: Settings, token: object) -> dict:

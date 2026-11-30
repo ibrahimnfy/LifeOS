@@ -712,7 +712,10 @@ class LiveSession:
         card = {"tool": "Bash", "command": command, "folder": str(self.launch.cwd),
                 "category": category, "reason": reason}  # fmt: skip
         turn = self._turn
-        if turn is not None and turn.auto and not turn.over.is_set():
+        # A force or history-rewriting command in the memory folder keeps its card: the
+        # memory has no remote, so nothing could bring back what such a command drops.
+        unrecoverable = category == "force" and self._touches_memory(command)
+        if turn is not None and turn.auto and not unrecoverable and not turn.over.is_set():
             # Auto mode (#212): the owner's standing yes for this chat. Everything above
             # stays as it is (what is never allowed was refused before this point); the
             # command runs inside the sandbox like one approved on a card, and the chat

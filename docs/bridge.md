@@ -1956,7 +1956,7 @@ ticking tasks, skipping a question and changing settings cost nothing.
 **The coach conversation** (`/coach/chat…`, [`coach-design.md`](coach-design.md)
 section 4.1): one persistent, read-only session in the memory folder on the
 `coach_chat` job (Opus), through the same path as chat sessions on either
-runner; compacted when its transcript passes about 400 KB, with the facts it
+runner; compacted when its transcript passes about 3 MB, with the facts it
 learned written to the memory (`[owner …]` / `[inferred …]`) and the summary
 to `coach/conversation.md` in one commit; a new session continues from the
 summary. `GET /coach/chat` → `{"session_id", "started", "transcript_bytes",
@@ -2009,7 +2009,8 @@ chat). While it is on, an approval card of the chat's runs is not shown: the
 bridge approves it at once, writes `approved` with `"why": "auto"` to the
 audit log, sends an `auto_approved {"category", "reason", "command"}` event
 and lists them in the `done` event as `"auto_approved": [{"category",
-"command"}]`. Everything that is refused without a card stays refused.
+"command"}]`. Everything that is refused without a card stays refused, and
+a force or history-rewriting command in the memory folder keeps its card.
 Manual check: in a chat with "may change files" and auto on, ask for
 `rm` of a scratch file: no card appears and the answer lists the command.
 

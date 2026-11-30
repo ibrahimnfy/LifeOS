@@ -125,6 +125,18 @@ def test_a_turn_without_changes_has_no_undo(settings, brain):
     assert coach_chat.close_turn(settings, before, NOW) is None
 
 
+def test_the_undo_on_show_is_the_newest_turns(settings, brain):
+    before = coach_chat.open_turn(settings)
+    (brain / "notes.md").write_text("# Notes\n")
+    changes = coach_chat.close_turn(settings, before, NOW)
+    assert coach_chat.view(settings)["last_changes"] == changes
+    # The next turn only talks: its answer shows no Undo; the earlier token still works.
+    assert coach_chat.close_turn(settings, coach_chat.open_turn(settings), NOW) is None
+    assert coach_chat.view(settings)["last_changes"] is None
+    assert coach_chat.undo_turn(settings, changes["undo"])["undone"] is True
+    assert not (brain / "notes.md").exists()
+
+
 def test_an_undo_that_meets_later_changes_changes_nothing(settings, brain):
     before = coach_chat.open_turn(settings)
     (brain / "profile.md").write_text("# Profile\n\n## Facts\n- [owner 2027-01-01] New fact.\n")
@@ -193,6 +205,19 @@ def test_a_first_message_can_bring_auto_mode_with_it(sdk_settings, auth, ask_dir
         assert json.loads(done["answer"])["behavior"] == "allow"
         listed = client.get("/sessions", headers=auth).json()["sessions"]
     assert [s["auto"] for s in listed if s["id"] == done["session_id"]] == [True]
+
+
+def test_auto_mode_keeps_the_card_for_a_force_in_the_memory_folder(
+    sdk_settings, auth, ask_dir, marker
+):
+    marker()
+    quick = dataclasses.replace(sdk_settings, interaction_timeout=1)
+    with TestClient(create_app(quick)) as client:
+        session_id = new_chat(client, auth)
+        client.patch(f"/sessions/{session_id}", headers=auth, json={"auto": True})
+        done = capable_tool(client, auth, session_id, "git reset --hard HEAD~1")
+    assert json.loads(done["answer"])["message"] == sdk_runner.APPROVAL_TIMEOUT
+    assert "auto_approved" not in done
 
 
 def test_auto_mode_never_approves_what_is_never_allowed(sdk_settings, auth, ask_dir, marker):
