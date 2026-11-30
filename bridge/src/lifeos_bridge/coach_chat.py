@@ -69,8 +69,9 @@ WORKING_NOTE = (
     "following the formats and rules of the folder's CLAUDE.md exactly (ids, one line per "
     "task, never delete a file: move it to .trash/). Give a group of related tasks the "
     "same `(project: <id>)` mark, the label the app groups them by, with its name in "
-    "labels.md as `- <id> | <name>`. Commit what you change in the memory folder with a "
-    "short message; never push. Write nothing outside the memory folder. Do only what the "
+    "labels.md as `- <id> | <name>`. Do not run git: the bridge commits what a turn "
+    "changed when the turn ends, and that commit is what the owner's Undo takes back. "
+    "Write nothing outside the memory folder. Do only what the "
     "owner asked in this conversation; when a request is unclear, ask first. You may "
     "search and read the web for the owner's questions. Never put personal data into a "
     "web search or request: no names, no contents of the memory, nothing that identifies "
@@ -271,6 +272,14 @@ def view(settings: Settings) -> dict:
 
 MAX_TURNS = 10
 TURN_AUTHOR = "lifeos-coach"
+# A commit the run makes anyway needs no identity of its own (and so no approval card for
+# a command that sets one).
+TURN_ENV = (
+    ("GIT_AUTHOR_EMAIL", f"{TURN_AUTHOR}@localhost"),
+    ("GIT_AUTHOR_NAME", TURN_AUTHOR),
+    ("GIT_COMMITTER_EMAIL", f"{TURN_AUTHOR}@localhost"),
+    ("GIT_COMMITTER_NAME", TURN_AUTHOR),
+)
 TURN_MESSAGE = "Coach: changes of one turn"
 UNDO_MESSAGE = "Undo the coach's changes of one turn"
 

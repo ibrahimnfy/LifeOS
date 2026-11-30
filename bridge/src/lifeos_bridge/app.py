@@ -884,6 +884,9 @@ def create_app(settings: Settings) -> FastAPI:
                     personal_skills_dir=offer.personal_dir, mcp=servers, course_dirs=readable,
                     open_network=open_network, github_token=token,
                 )  # fmt: skip
+                if is_coach:
+                    env = tuple(sorted({**dict(policy.env), **dict(coach_chat.TURN_ENV)}.items()))
+                    policy = dataclasses.replace(policy, env=env)
                 run_args |= {"policy": policy, "observer": watch}
                 if use_sdk:
                     # Auto mode (#212): the owner's standing yes to this chat's approval
