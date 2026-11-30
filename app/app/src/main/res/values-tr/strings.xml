@@ -1323,4 +1323,8 @@
     </plurals>
     <string name="coach_changes_undone">Koçun değişiklikleri geri alındı</string>
     <string name="coach_changes_undo_failed">Geri alınamadı: aynı yerler sonradan değişti ya da bilgisayar cevap vermedi</string>
+    <plurals name="coach_reminders">
+        <item quantity="one">Koç %d hatırlatma kurdu</item>
+        <item quantity="other">Koç %d hatırlatma kurdu</item>
+    </plurals>
 </resources>

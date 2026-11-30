@@ -1325,4 +1325,8 @@
     </plurals>
     <string name="coach_changes_undone">The coach’s changes were undone</string>
     <string name="coach_changes_undo_failed">Could not undo: the same places changed since, or the computer did not answer</string>
+    <plurals name="coach_reminders">
+        <item quantity="one">The coach set %d reminder</item>
+        <item quantity="other">The coach set %d reminders</item>
+    </plurals>
 </resources>

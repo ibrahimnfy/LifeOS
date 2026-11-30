@@ -737,8 +737,12 @@ private fun CoachChangesRow(core: LifeOsCore, chat: Chat, changes: dev.lifeos.ap
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        val parts = listOfNotNull(
+            pluralStringResource(R.plurals.coach_changes, changes.files, changes.files).takeIf { changes.files > 0 || changes.reminders == 0 },
+            pluralStringResource(R.plurals.coach_reminders, changes.reminders, changes.reminders).takeIf { changes.reminders > 0 },
+        )
         Text(
-            text = pluralStringResource(R.plurals.coach_changes, changes.files.coerceAtLeast(1), changes.files.coerceAtLeast(1)),
+            text = parts.joinToString(" · "),
             style = LifeType.small,
             color = colors.muted,
             modifier = Modifier.weight(1f),

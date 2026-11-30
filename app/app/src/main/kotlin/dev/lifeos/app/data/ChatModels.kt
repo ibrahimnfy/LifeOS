@@ -251,7 +251,14 @@ data class CoachChatView(
 
 /** What one coach turn changed in the memory (#211): [undo] takes it back as one step. */
 @Serializable
-data class CoachChanges(val undo: String = "", val at: String = "", val commits: Int = 0, val files: Int = 0)
+data class CoachChanges(
+    val undo: String = "",
+    val at: String = "",
+    val commits: Int = 0,
+    val files: Int = 0,
+    /** Reminders the turn set (#214); the undo takes them back too. */
+    val reminders: Int = 0,
+)
 
 /** `POST /coach/chat/compact`: the files that got new facts, whether a summary was kept, the new session. */
 @Serializable

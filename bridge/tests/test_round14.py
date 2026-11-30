@@ -11,7 +11,15 @@ from datetime import datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from lifeos_bridge import capable, coach_chat, command_bar, memory, runcontrol, sdk_runner
+from lifeos_bridge import (
+    capable,
+    coach_chat,
+    command_bar,
+    memory,
+    reminders,
+    runcontrol,
+    sdk_runner,
+)
 from lifeos_bridge.app import create_app
 from lifeos_bridge.claude import ClaudeError
 
@@ -148,6 +156,35 @@ def test_an_undo_that_meets_later_changes_changes_nothing(settings, brain):
     assert error.value.code == "cannot_undo"
     assert "Other." in (brain / "profile.md").read_text()
     assert git(brain, "status", "--porcelain") == ""
+
+
+def test_the_coach_sets_reminders_through_its_list(settings, brain, isolated_config):
+    (brain / "inbox.md").write_text("# Inbox\n")
+    git(brain, "add", "-A")
+    git(brain, "commit", "-q", "-m", "inbox")
+    before = coach_chat.open_turn(settings)
+    (brain / "coach").mkdir(exist_ok=True)
+    (brain / coach_chat.REMINDERS_FILE).write_text(
+        "- 2027-01-16 09:30 | Call the office\n- 2027-01-10 09:30 | Too late\n- nonsense\n"
+    )
+    changes = coach_chat.close_turn(settings, before, NOW.astimezone())
+    assert changes["reminders"] == 1 and changes["reminders_refused"] == 2
+    assert changes["commits"] == 0
+    found = reminders.listing(state="scheduled")
+    assert [r["note_id"] is not None for r in found] == [True]
+    assert (brain / coach_chat.REMINDERS_FILE).read_text() == coach_chat.REMINDERS_HEADER
+    assert git(brain, "status", "--porcelain") == ""
+    # A second turn: the list is there, the new line is set and the list is empty again.
+    before = coach_chat.open_turn(settings)
+    with (brain / coach_chat.REMINDERS_FILE).open("a") as handle:
+        handle.write("- 2027-01-17 18:00 | Send the form\n")
+    again = coach_chat.close_turn(settings, before, NOW.astimezone())
+    assert again["reminders"] == 1 and again["commits"] == 0
+    assert git(brain, "status", "--porcelain") == ""
+    assert len(reminders.listing(state="scheduled")) == 2
+
+    assert coach_chat.undo_turn(settings, again["undo"])["undone"] is True
+    assert len(reminders.listing(state="scheduled")) == 1
 
 
 def test_the_coach_undo_and_auto_switch_through_the_api(sdk_settings, auth, brain):

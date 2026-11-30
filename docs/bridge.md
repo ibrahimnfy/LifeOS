@@ -1987,7 +1987,9 @@ the mode (`"can_change"` in `GET /coach/chat` says which); elsewhere the
 conversation is read-only as before. What a turn changed in the memory is
 remembered as that turn's commits (what it left uncommitted is committed by
 the bridge as `Coach: changes of one turn`); the `done` event carries
-`"coach_changes": {"undo", "at", "commits", "files"}` or `null`, and
+`"coach_changes": {"undo", "at", "commits", "files", "reminders",
+"reminders_refused"}` (the reminders the coach asked for through
+`coach/reminders-to-set.md` in the memory folder, #214) or `null`, and
 `GET /coach/chat` carries the newest as `"last_changes"` until it is undone.
 `POST /coach/chat/undo` with `{"undo": token}` reverts those commits in one
 new commit (`{"undone": true, "repeat": bool}`; `404 undo_expired` for an
