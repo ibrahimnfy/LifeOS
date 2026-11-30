@@ -686,6 +686,15 @@ class AuditWatch:
             {str(e.get("category")) for e in self.entries() if e.get("decision") == "refused"}
         )
 
+    def auto_approved(self) -> list[dict]:
+        """What the chat's auto mode approved in this run (#212): category and command."""
+        return [
+            {"category": str(e.get("category")),
+             "command": str((e.get("detail") or {}).get("command") or "")[:300]}
+            for e in self.entries()
+            if e.get("decision") == "approved" and e.get("why") == "auto"
+        ]  # fmt: skip
+
     def __call__(self, event: dict) -> None:
         if event.get("type") != "user":
             return

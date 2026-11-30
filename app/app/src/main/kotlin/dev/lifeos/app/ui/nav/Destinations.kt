@@ -11,6 +11,12 @@ object Routes {
     const val SCORES = "scores"
 
     /** One score in full: [SCORE_PART_ARG] is a part's name or "day", [SCORE_DAY_ARG] the day it opens on. */
+    /** The tasks of one label (#213); the label's key is URL-encoded. */
+    const val LABEL_TASKS = "tasks/label/{label}"
+    const val LABEL_ARG = "label"
+
+    fun labelTasks(key: String): String = "tasks/label/" + android.net.Uri.encode(key)
+
     const val SCORE = "scores/{part}/{day}"
     const val SCORE_PART_ARG = "part"
     const val SCORE_DAY_ARG = "day"

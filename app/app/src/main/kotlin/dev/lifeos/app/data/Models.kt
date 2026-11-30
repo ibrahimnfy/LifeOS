@@ -70,7 +70,15 @@ object TaskNote {
 }
 
 @Serializable
-data class TaskList(val tasks: List<Task> = emptyList())
+data class TaskList(
+    val tasks: List<Task> = emptyList(),
+    /** The project labels the open tasks carry, with the owner's names for them (#213). */
+    val labels: List<TaskLabel> = emptyList(),
+)
+
+/** A label tasks are grouped by (#213): the id on the task (`project`) and its name. */
+@Serializable
+data class TaskLabel(val id: String, val name: String)
 
 @Serializable
 data class Event(

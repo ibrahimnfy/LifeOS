@@ -1,6 +1,7 @@
 package dev.lifeos.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +35,7 @@ import dev.lifeos.app.data.Looks
 import dev.lifeos.app.data.OutboxItem
 import dev.lifeos.app.data.listAtMillis
 import dev.lifeos.app.data.Task
+import dev.lifeos.app.data.TaskLabels
 import dev.lifeos.app.data.TaskList
 import dev.lifeos.app.data.TaskLists
 import dev.lifeos.app.data.TaskSection
@@ -79,6 +81,7 @@ fun OpenTaskRow(core: LifeOsCore, task: Task, tall: Boolean = false) {
     val pending = LocalItems.isWaiting(task) || TaskLists.pendingEdit(task.id, outbox) != null
     // The course or project: a small label in its colour (the same colour as on Courses).
     val looks = LocalLooks.current
+    val names by core.labelNames.collectAsStateWithLifecycle()
     val parts = listOfNotNull(
         dueLabel(task.due).takeIf { !overdue || task.due != null },
         stringResource(R.string.outbox_waiting).takeIf { pending },
@@ -118,16 +121,20 @@ fun OpenTaskRow(core: LifeOsCore, task: Task, tall: Boolean = false) {
             onToggle = { complete() },
             onOpen = { open(task) },
             look = looks.forTask(task),
-            lookName = looks.nameFor(task),
+            lookName = looks.nameFor(task, names),
             // The tasks screen's rows are 64 dp at least (#210).
             modifier = if (tall) actions.heightIn(min = 64.dp) else actions,
         )
     }
 }
 
-/** The name on a task's label: its course as the course list calls it, or its project. */
-fun Looks.nameFor(task: Task): String? =
-    task.course?.takeIf { it.isNotBlank() }?.let { name -> match(name)?.name?.ifBlank { null } ?: name } ?: task.project?.takeIf { it.isNotBlank() }
+/**
+ * The name on a task's label: its course as the course list calls it, or its project by the
+ * name the owner gave that label ([names], #213), else the project's id as words.
+ */
+fun Looks.nameFor(task: Task, names: Map<String, String> = emptyMap()): String? =
+    task.course?.takeIf { it.isNotBlank() }?.let { name -> match(name)?.name?.ifBlank { null } ?: name }
+        ?: task.project?.takeIf { it.isNotBlank() }?.let { TaskLabels.projectName(it, names) }
 
 /** Keeps a task's open card across turning the phone: the task as JSON. */
 val TaskSaver: Saver<Task?, String> = Saver(
@@ -147,10 +154,13 @@ fun TaskCardSheet(core: LifeOsCore, task: Task, scope: kotlinx.coroutines.Corout
     val snackbar = LocalSnackbar.current
     val looks = LocalLooks.current
     val outbox by core.outbox.items.collectAsStateWithLifecycle()
+    val names by core.labelNames.collectAsStateWithLifecycle()
     val message = stringResource(R.string.tasks_done_message)
     val deletedMessage = stringResource(R.string.task_deleted)
     val savedText = stringResource(R.string.capture_saved)
     val waitingText = stringResource(R.string.capture_waiting)
+    // A course's task keeps its course; any other task can be given a label (#213).
+    val ownLabel = task.project?.takeIf { it.isNotBlank() }?.let { TaskLabels.projectName(it, names) }
     TaskSheet(
         title = task.title,
         due = task.due,
@@ -158,12 +168,16 @@ fun TaskCardSheet(core: LifeOsCore, task: Task, scope: kotlinx.coroutines.Corout
         note = task.note,
         next = task.next,
         look = looks.forTask(task),
-        lookName = looks.nameFor(task),
+        lookName = looks.nameFor(task, names),
         waiting = LocalItems.isWaiting(task) || TaskLists.pendingEdit(task.id, outbox) != null,
         onDismiss = onClose,
-        onSave = { title, due, note ->
+        label = ownLabel,
+        labels = if (task.course.isNullOrBlank()) names.values.distinct().sortedBy { it.lowercase() } else null,
+        onSave = { title, due, note, label ->
             onClose()
-            scope.launch { snackbar(if (core.editTask(task, title, due, note)) savedText else waitingText) }
+            // Only a changed label is sent: blank removes it.
+            val change = label.takeIf { it != ownLabel.orEmpty() }
+            scope.launch { snackbar(if (core.editTask(task, title, due, note, change)) savedText else waitingText) }
         },
         onDone = {
             onClose()
@@ -179,17 +193,24 @@ fun TaskCardSheet(core: LifeOsCore, task: Task, scope: kotlinx.coroutines.Corout
     )
 }
 
+/** The open tasks as the lists show them, with what the screens need around them. */
+private class OpenTasks(
+    val state: UiState<TaskList>,
+    val plan: CoachPlan?,
+    val ready: Boolean,
+    val refreshing: Boolean,
+    val open: List<Task>,
+    /** Names of the labels the owner made (project labels), by id. */
+    val names: Map<String, String>,
+    val refresh: () -> Unit,
+)
+
 /**
- * Tasks (#210, the owner's choice A of the mockups): a quick-add field on top, then the open
- * tasks in four groups (Overdue, Today, Upcoming, No date), one card per group under a header
- * that stays at the top while its group scrolls. Rows are 64 dp at least; a tap opens the
- * task's edit page, swipe right completes and swipe left deletes, each with Undo. Inside a
- * group the coach's order is kept when there is a plan; the plan's own list stays one tap
- * away ("In the coach's order").
+ * The plan's tasks first, in its order (they carry the coach's next step), then the computer's
+ * other tasks, then this phone's new ones that neither has yet; ticked and deleted ones gone.
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TasksScreen(core: LifeOsCore, onConnectionClick: () -> Unit, onPair: () -> Unit, onShowAll: () -> Unit) {
+private fun rememberOpenTasks(core: LifeOsCore): OpenTasks {
     val tasksModel = rememberLoad(core, Endpoints.tasks) { false }
     val planModel = rememberLoad(core, Endpoints.plan) { false }
     val tasksState by tasksModel.state.collectAsStateWithLifecycle()
@@ -197,36 +218,96 @@ fun TasksScreen(core: LifeOsCore, onConnectionClick: () -> Unit, onPair: () -> U
     val outbox by core.outbox.items.collectAsStateWithLifecycle()
     val confirmed by core.confirmed.items.collectAsStateWithLifecycle()
     val ticked by core.justTicked.collectAsStateWithLifecycle()
+    val state = tasksState
+    val plan = (planState as? UiState.Content<CoachPlan>)?.data?.takeIf { it.exists }
+    val list = (state as? UiState.Content<TaskList>)?.data
+    val known = TaskGroups.merged(plan?.order.orEmpty(), list?.tasks.orEmpty())
+    val listAt = if (state is UiState.Content) state.listAtMillis else planState.listAtMillis
+    val open = TaskLists.open(LocalItems.withTasks(known, LocalItems.tasks(outbox, confirmed, listAt)), outbox, ticked)
+    val labels = list?.labels.orEmpty()
+    // The names are kept for every screen that shows a task's label (the home, Today).
+    LaunchedEffect(labels) { if (labels.isNotEmpty()) core.rememberLabels(labels) }
+    val stored by core.labelNames.collectAsStateWithLifecycle()
+    return OpenTasks(
+        state = state,
+        plan = plan,
+        ready = state is UiState.Content || state is UiState.Empty || plan != null,
+        refreshing = tasksState.isRefreshing || planState.isRefreshing,
+        open = open,
+        names = stored + TaskLabels.names(labels, outbox),
+        refresh = {
+            tasksModel.refresh()
+            planModel.refresh()
+        },
+    )
+}
+
+/** The names of the labels an owner can pick: those of open tasks and of waiting writes, by name. */
+private fun pickable(names: Map<String, String>, open: List<Task>): List<String> =
+    (open.mapNotNull { it.project?.takeIf { id -> id.isNotBlank() && it.course.isNullOrBlank() } }.distinct().map { TaskLabels.projectName(it, names) } + names.values)
+        .distinct().sortedBy { it.lowercase() }
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun androidx.compose.foundation.lazy.LazyListScope.sectionHeader(key: String, title: Int, count: Int, alert: Boolean = false, sub: Boolean = false) {
+    stickyHeader(key = "head-$key") {
+        val colors = LifeTheme.colors
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(colors.bg)
+                .padding(top = if (sub) 10.dp else 14.dp, bottom = 8.dp, start = 4.dp, end = 4.dp)
+                .semantics(mergeDescendants = true) { heading() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (alert) Box(Modifier.size(8.dp).background(colors.badge, androidx.compose.foundation.shape.CircleShape))
+            Text(stringResource(title), style = if (sub) LifeType.label else LifeType.sectionTitle, color = if (sub) colors.muted else colors.text)
+            Text(count.toString(), style = LifeType.small, color = colors.muted)
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.taskCard(key: String, core: LifeOsCore, tasks: List<Task>) {
+    item(key = "group-$key") {
+        LifeCard(watermark = Watermark(LifeIcons.TasksMark, SectionTones.TASKS)) {
+            tasks.forEachIndexed { index, task ->
+                if (index > 0) RowDivider()
+                key(task.id) { OpenTaskRow(core, task, tall = true) }
+            }
+        }
+    }
+}
+
+/**
+ * Tasks (#213, the owner's order of 2026-11-30; rows, swipes and the edit page as in #210): a
+ * quick-add field on top, then Today (overdue first, from every label), then one row per
+ * label (a task's course or project) that opens the label's tasks on their own page, then
+ * Upcoming: This week (every task due in the next seven days, with its label), and the tasks
+ * without a label that are due later or have no date. The plan's own list stays one tap away
+ * ("In the coach's order").
+ */
+@Composable
+fun TasksScreen(core: LifeOsCore, onConnectionClick: () -> Unit, onPair: () -> Unit, onShowAll: () -> Unit, onLabel: (String) -> Unit = {}) {
+    val tasks = rememberOpenTasks(core)
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val savedText = stringResource(R.string.capture_saved)
     val waitingText = stringResource(R.string.capture_waiting)
-    val colors = LifeTheme.colors
-    val refresh = {
-        tasksModel.refresh()
-        planModel.refresh()
-    }
+    val looks = LocalLooks.current
 
     Column(Modifier.fillMaxSize()) {
         TopBar(title = stringResource(R.string.nav_tasks), onConnectionClick = onConnectionClick)
-        RefreshBox(refreshing = tasksState.isRefreshing || planState.isRefreshing, onRefresh = refresh, modifier = Modifier.fillMaxSize()) {
-            val state = tasksState
-            val plan = (planState as? UiState.Content<CoachPlan>)?.data?.takeIf { it.exists }
-            val ready = state is UiState.Content || state is UiState.Empty || plan != null
-            // The plan's tasks first, in its order (they carry the coach's next step), then the
-            // computer's other tasks, then this phone's new ones that neither has yet.
-            val server = (state as? UiState.Content<TaskList>)?.data?.tasks.orEmpty()
-            val known = TaskGroups.merged(plan?.order.orEmpty(), server)
-            val listAt = if (state is UiState.Content) state.listAtMillis else planState.listAtMillis
-            val open = TaskLists.open(LocalItems.withTasks(known, LocalItems.tasks(outbox, confirmed, listAt)), outbox, ticked)
-            val groups = Dates.sections(open, today())
+        RefreshBox(refreshing = tasks.refreshing, onRefresh = tasks.refresh, modifier = Modifier.fillMaxSize()) {
+            val state = tasks.state
+            val today = today()
+            val layout = TaskLabels.layout(tasks.open, today) { looks.nameFor(it, tasks.names) }
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = LifeDimens.pad, end = LifeDimens.pad, top = 10.dp, bottom = 24.dp),
             ) {
                 item(key = "add") {
-                    QuickAdd { title, due ->
-                        scope.launch { snackbar(if (core.capture(note = false, text = title, due = due)) savedText else waitingText) }
+                    QuickAdd(labels = pickable(tasks.names, tasks.open)) { title, due, label ->
+                        scope.launch { snackbar(if (core.capture(note = false, text = title, due = due, label = label)) savedText else waitingText) }
                     }
                 }
                 item(key = "notices") {
@@ -235,42 +316,134 @@ fun TasksScreen(core: LifeOsCore, onConnectionClick: () -> Unit, onPair: () -> U
                         if (state is UiState.Content && state.fromCache && !state.refreshing) SavedCopyLine(state.savedAtMillis)
                     }
                 }
-                if (!ready) {
+                if (!tasks.ready) {
                     item(key = "state") {
-                        StateHost(tasksState, stringResource(R.string.tasks_empty), onRetry = refresh, onPair = onPair, skeletonRows = 4) { _: TaskList -> }
+                        StateHost(tasks.state, stringResource(R.string.tasks_empty), onRetry = tasks.refresh, onPair = onPair, skeletonRows = 4) { _: TaskList -> }
                     }
-                } else if (open.isEmpty()) {
+                } else if (layout.empty) {
                     item(key = "empty") { EmptyLine(stringResource(R.string.tasks_empty)) }
                 }
-                groups.forEach { (section, tasks) ->
-                    stickyHeader(key = "head-${section.name}") {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(colors.bg)
-                                .padding(top = 14.dp, bottom = 8.dp, start = 4.dp, end = 4.dp)
-                                .semantics(mergeDescendants = true) { heading() },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (section == TaskSection.OVERDUE) Box(Modifier.size(8.dp).background(colors.badge, androidx.compose.foundation.shape.CircleShape))
-                            Text(section.title(), style = LifeType.sectionTitle, color = colors.text)
-                            Text(tasks.size.toString(), style = LifeType.small, color = colors.muted)
-                        }
-                    }
-                    item(key = "group-${section.name}") {
-                        LifeCard(watermark = Watermark(LifeIcons.TasksMark, SectionTones.TASKS)) {
-                            tasks.forEachIndexed { index, task ->
+                if (layout.today.isNotEmpty()) {
+                    val late = layout.today.any { Dates.sectionOf(it.due, today) == TaskSection.OVERDUE }
+                    sectionHeader("today", R.string.tasks_today, layout.today.size, alert = late)
+                    taskCard("today", core, layout.today)
+                }
+                if (layout.groups.isNotEmpty()) {
+                    sectionHeader("labels", R.string.tasks_labels, layout.groups.size)
+                    item(key = "labels") {
+                        LifeCard {
+                            layout.groups.forEachIndexed { index, group ->
                                 if (index > 0) RowDivider()
-                                key(task.id) { OpenTaskRow(core, task, tall = true) }
+                                key(group.key) { LabelRow(group, looks.forTask(group.tasks.first()), today) { onLabel(group.key) } }
                             }
                         }
                     }
                 }
-                if (plan != null && open.isNotEmpty()) {
+                val upcoming = layout.week.size + layout.later.size + layout.noDate.size
+                if (upcoming > 0) {
+                    sectionHeader("upcoming", R.string.tasks_upcoming, upcoming)
+                    if (layout.week.isNotEmpty()) {
+                        sectionHeader("week", R.string.tasks_this_week, layout.week.size, sub = true)
+                        taskCard("week", core, layout.week)
+                    }
+                    if (layout.later.isNotEmpty()) {
+                        sectionHeader("later", R.string.tasks_later, layout.later.size, sub = true)
+                        taskCard("later", core, layout.later)
+                    }
+                    if (layout.noDate.isNotEmpty()) {
+                        sectionHeader("nodate", R.string.tasks_no_date, layout.noDate.size, sub = true)
+                        taskCard("nodate", core, layout.noDate)
+                    }
+                }
+                if (tasks.plan != null && tasks.open.isNotEmpty()) {
                     item(key = "plan") {
                         Box(Modifier.padding(top = 14.dp)) { SecondaryButton(text = stringResource(R.string.tasks_coach_order), onClick = onShowAll) }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** A label's row on the tasks screen: its mark and name, how many tasks are open, the nearest due date. */
+@Composable
+private fun LabelRow(group: TaskLabels.Group, look: dev.lifeos.app.data.Look?, today: java.time.LocalDate, onOpen: () -> Unit) {
+    val colors = LifeTheme.colors
+    val count = pluralStringResource(R.plurals.tasks_label_count, group.tasks.size, group.tasks.size)
+    val late = group.nearest != null && group.nearest < today
+    val nearest = group.nearest?.let { dueLabel(it.toString()) }?.let { stringResource(R.string.tasks_label_nearest, it) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (look != null) {
+            val tone = tone(look.tone)
+            Box(Modifier.size(36.dp).background(tone.second, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(look.glyph.icon(), contentDescription = null, tint = tone.ink, modifier = Modifier.size(18.dp))
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(group.name, style = LifeType.body, color = colors.text, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (late) Box(Modifier.size(6.dp).background(colors.badge, androidx.compose.foundation.shape.CircleShape))
+                Text(listOfNotNull(count, nearest).joinToString(" · "), style = LifeType.small, color = colors.muted)
+            }
+        }
+        androidx.compose.material3.Icon(LifeIcons.Chevron, contentDescription = null, tint = colors.muted, modifier = Modifier.size(18.dp))
+    }
+}
+
+/**
+ * The tasks of one label (#213), opened from its row: by date, those without one last, with
+ * the same rows, swipes, Undo and edit page; a task added here gets the label (a course's
+ * tasks come from its assignments, so a course page has no add field).
+ */
+@Composable
+fun LabelTasksScreen(core: LifeOsCore, labelKey: String, onBack: () -> Unit, onConnectionClick: () -> Unit, onPair: () -> Unit) {
+    val tasks = rememberOpenTasks(core)
+    val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
+    val savedText = stringResource(R.string.capture_saved)
+    val waitingText = stringResource(R.string.capture_waiting)
+    val looks = LocalLooks.current
+    val shown = TaskLabels.byDate(tasks.open.filter { TaskLabels.keyOf(it) == labelKey })
+    val project = labelKey.takeIf { it.startsWith("p:") }?.drop(2)
+    // The name is kept while the page is open, also after its last task was ticked.
+    var name by rememberSaveable { mutableStateOf("") }
+    val found = shown.firstOrNull()?.let { looks.nameFor(it, tasks.names) } ?: project?.let { TaskLabels.projectName(it, tasks.names) }
+    if (found != null && found != name) name = found
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar(title = name.ifEmpty { stringResource(R.string.nav_tasks) }, onBack = onBack, onConnectionClick = onConnectionClick)
+        RefreshBox(refreshing = tasks.refreshing, onRefresh = tasks.refresh, modifier = Modifier.fillMaxSize()) {
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = LifeDimens.pad, end = LifeDimens.pad, top = 10.dp, bottom = 24.dp),
+            ) {
+                if (project != null && name.isNotEmpty()) {
+                    item(key = "add") {
+                        QuickAdd(labels = null) { title, due, _ ->
+                            scope.launch { snackbar(if (core.capture(note = false, text = title, due = due, label = name)) savedText else waitingText) }
+                        }
+                    }
+                }
+                item(key = "notices") {
+                    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { OutboxNotices(core, TASK_KINDS) }
+                }
+                if (!tasks.ready) {
+                    item(key = "state") {
+                        StateHost(tasks.state, stringResource(R.string.tasks_empty), onRetry = tasks.refresh, onPair = onPair, skeletonRows = 4) { _: TaskList -> }
+                    }
+                } else if (shown.isEmpty()) {
+                    item(key = "empty") { EmptyLine(stringResource(R.string.tasks_label_empty)) }
+                } else {
+                    taskCard("label", core, shown)
                 }
             }
         }
@@ -299,22 +472,26 @@ object TaskGroups {
 
 /**
  * The quick-add field (#210): the task's title, then Add (or the keyboard's Done). While a
- * title is being written, the date chips show under it: Today, Tomorrow, another day; none
- * picked means no date. Added through the outbox, so it works offline.
+ * title is being written, the chips show under it: Today, Tomorrow, another day (none picked
+ * means no date), and the label (#213; [labels] null: the page gives the label itself).
+ * Added through the outbox, so it works offline.
  */
 @Composable
-private fun QuickAdd(onAdd: (String, String?) -> Unit) {
+private fun QuickAdd(labels: List<String>?, onAdd: (String, String?, String?) -> Unit) {
     val colors = LifeTheme.colors
     var text by rememberSaveable { mutableStateOf("") }
     var choice by rememberSaveable { mutableStateOf<String?>(null) }
+    var label by rememberSaveable { mutableStateOf<String?>(null) }
     var picking by rememberSaveable { mutableStateOf(false) }
+    var labelling by rememberSaveable { mutableStateOf(false) }
     val shape = RoundedCornerShape(20.dp)
     val add = {
         val title = text.trim().replace("\n", " ")
         if (title.isNotEmpty()) {
-            onAdd(title.take(200), TaskGroups.due(choice, today()))
+            onAdd(title.take(200), TaskGroups.due(choice, today()), label)
             text = ""
             choice = null
+            label = null
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -328,9 +505,9 @@ private fun QuickAdd(onAdd: (String, String?) -> Unit) {
                 .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val label = stringResource(R.string.tasks_add_hint)
+            val hint = stringResource(R.string.tasks_add_hint)
             Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                if (text.isEmpty()) Text(label, style = LifeType.body, color = colors.muted)
+                if (text.isEmpty()) Text(hint, style = LifeType.body, color = colors.muted)
                 androidx.compose.foundation.text.BasicTextField(
                     value = text,
                     onValueChange = { text = it.take(200) },
@@ -342,7 +519,7 @@ private fun QuickAdd(onAdd: (String, String?) -> Unit) {
                         imeAction = androidx.compose.ui.text.input.ImeAction.Done,
                     ),
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { add() }),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = hint },
                 )
             }
             TopBarAction(LifeIcons.Plus, stringResource(R.string.tasks_add), enabled = text.isNotBlank(), onClick = add)
@@ -353,6 +530,9 @@ private fun QuickAdd(onAdd: (String, String?) -> Unit) {
                 Chip(stringResource(R.string.tasks_add_tomorrow), choice == TaskGroups.TOMORROW) { choice = if (choice == TaskGroups.TOMORROW) null else TaskGroups.TOMORROW }
                 val picked = choice?.takeIf { it != TaskGroups.TODAY && it != TaskGroups.TOMORROW }
                 Chip(picked?.let { dueLabel(it) ?: it } ?: stringResource(R.string.tasks_add_pick), picked != null) { if (picked != null) choice = null else picking = true }
+                if (labels != null) {
+                    Chip(label ?: stringResource(R.string.tasks_add_label), label != null) { if (label != null) label = null else labelling = true }
+                }
             }
         }
     }
@@ -360,6 +540,12 @@ private fun QuickAdd(onAdd: (String, String?) -> Unit) {
         DayPicker(initial = null, onDismiss = { picking = false }) {
             choice = it
             picking = false
+        }
+    }
+    if (labelling && labels != null) {
+        LabelPicker(labels = labels, current = label, onDismiss = { labelling = false }) {
+            label = it
+            labelling = false
         }
     }
 }

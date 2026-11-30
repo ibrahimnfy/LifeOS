@@ -106,10 +106,11 @@ class Api(private val transport: Transport) {
     }
 
     /** A new task; [clientId] as for [addNote]; [note] the owner's note (#170), sent only when there is one. */
-    suspend fun addTask(title: String, due: String?, clientId: String? = null, note: String? = null): TaskSaved {
+    suspend fun addTask(title: String, due: String?, clientId: String? = null, note: String? = null, label: String? = null): TaskSaved {
         val body = buildJsonObject {
             put("title", JsonPrimitive(title))
             if (due != null) put("due", JsonPrimitive(due))
+            label?.trim()?.takeIf { it.isNotEmpty() }?.let { put("label", JsonPrimitive(it)) }
             TaskNote.of(note)?.let { put("note", JsonPrimitive(it)) }
             if (clientId != null) put("client_id", JsonPrimitive(clientId))
         }
@@ -120,11 +121,13 @@ class Api(private val transport: Transport) {
      * Change a task's title and due date; a null [due] removes the date. [note] (#170): null
      * leaves the note as it is (not sent), blank removes it, other text replaces it.
      */
-    suspend fun editTask(id: String, title: String, due: String?, note: String? = null) {
+    suspend fun editTask(id: String, title: String, due: String?, note: String? = null, label: String? = null) {
         val body = buildJsonObject {
             put("title", JsonPrimitive(title))
             put("due", if (due == null) JsonNull else JsonPrimitive(due))
             if (note != null) put("note", TaskNote.of(note)?.let { JsonPrimitive(it) } ?: JsonNull)
+            // The label (#213) like the note: null leaves it, blank removes it, a name sets it.
+            if (label != null) put("label", label.trim().takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) } ?: JsonNull)
         }
         call("PATCH", "/tasks/$id", body = body, timeoutMillis = WRITE_TIMEOUT_MILLIS)
     }
@@ -372,6 +375,16 @@ class Api(private val transport: Transport) {
 
     /** The coach conversation's session, size, summary and plan usage. Never starts a run. */
     suspend fun coachChat(): CoachChatView = read(CoachChatView.serializer(), chatCall("GET", "/coach/chat"))
+
+    /** Take back what one coach turn changed in the memory (#211). `409 cannot_undo`: later changes are in the way. */
+    suspend fun coachUndo(token: String) {
+        chatCall("POST", "/coach/chat/undo", buildJsonObject { put("undo", JsonPrimitive(token)) })
+    }
+
+    /** The coach conversation's auto mode (#212). */
+    suspend fun coachAuto(on: Boolean) {
+        chatCall("PUT", "/coach/chat/settings", buildJsonObject { put("auto", JsonPrimitive(on)) })
+    }
 
     /**
      * Tidy the coach conversation up now: one run on the computer writes what matters to the

@@ -36,7 +36,7 @@ from .config import Settings
 JOB = "command"
 TIMEOUT_SECONDS = 45.0
 MAX_TEXT = 2000
-MAX_ACTIONS = 4
+MAX_ACTIONS = 20
 MAX_OPTIONS = 5
 KEEP_SECONDS = 15 * 60
 REQUEST_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{15,63}$")
@@ -61,7 +61,7 @@ the owner's own words; the app finds them.
 - Something to do becomes add_task; a thought, idea or fact to keep becomes create_note; a \
 request to be reminded becomes create_note with remind_at (the note says what to be reminded \
 of), unless it clearly names an existing note or chat (then set_reminder).
-- Several things in one request become several actions, in order (at most four).
+- Several things in one request become several actions, in order (at most 20).
 - Keep the owner's words and language in texts and titles; drop only the command words \
 ("note that", "not al", "remind me to").
 - "Go to / continue / open that chat (or session) and do X there" is ONE continue_chat: chat \
@@ -209,7 +209,7 @@ def read_plan(data: dict) -> tuple[list[tuple[str, dict]], dict | None]:
     raw = data.get("actions") or []
     question = data.get("question")
     if not isinstance(raw, list) or len(raw) > MAX_ACTIONS:
-        raise actions.Refused("actions must be a list of at most four")
+        raise actions.Refused(f"actions must be a list of at most {MAX_ACTIONS}")
     planned = []
     for item in raw:
         if not isinstance(item, dict):

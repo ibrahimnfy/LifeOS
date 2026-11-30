@@ -82,6 +82,8 @@ data class ChatMessage(
     val files: List<OfferedFile> = emptyList(),
     /** The MCP servers this answer used (#153): they ran outside the sandbox. */
     val servers: List<String> = emptyList(),
+    /** Commands of this answer's run that the chat's auto mode approved by itself (#212). */
+    val autoApproved: List<String> = emptyList(),
     /** This answer's switch started that chat (#187): the thread says "Continued in …" below it. */
     val continuedIn: SwitchSession? = null,
 )
@@ -316,6 +318,12 @@ data class ChatState(
      * every new conversation.
      */
     val capable: Boolean = false,
+    /**
+     * Auto mode (#212): the approval cards of this conversation's runs are answered by the
+     * computer itself. Off for every new conversation; kept with the chat on the computer.
+     * The coach conversation's own is in [coach].
+     */
+    val auto: Boolean = false,
     /** What the run in progress is doing right now (#199); shown under "Working…". */
     val progress: RunProgress? = null,
     /** The conversation's own model and effort (null: the default for chat sessions). */
@@ -588,7 +596,7 @@ class Chat(
         val folder = ChatFolder.of(session, memory)
         mutable.update {
             // "May change files" stays with the chat (#200): it comes back as the owner left it.
-            ChatState(generation = it.generation + 1, sessionId = session.id, folder = folder, loaded = false, choice = ModelChoice(session.model, session.effort), capable = session.capable)
+            ChatState(generation = it.generation + 1, sessionId = session.id, folder = folder, loaded = false, choice = ModelChoice(session.model, session.effort), capable = session.capable, auto = session.auto)
         }
         store.save(folder.pointer(session.id))
         load()
@@ -681,7 +689,7 @@ class Chat(
             if (folder != state.folder) moved = folder
             // Also "may change files" (#200): what the owner set for this chat earlier holds,
             // unless it was switched here since the question was asked.
-            val chosen = if (choiceEdits == edits) state.copy(choice = ModelChoice(session.model, session.effort), choiceKnown = true, capable = state.capable || session.capable) else state
+            val chosen = if (choiceEdits == edits) state.copy(choice = ModelChoice(session.model, session.effort), choiceKnown = true, capable = state.capable || session.capable, auto = state.auto || session.auto) else state
             chosen.copy(folder = folder)
         }
         moved?.let { store.save(it.pointer(id)) }
@@ -1592,6 +1600,8 @@ class Chat(
         if (coach) return@buildMap
         if (relayed) put("relayed", JsonPrimitive(true))
         if (state.capable) put("mode", JsonPrimitive("capable"))
+        // Auto mode (#212) goes with a message that may change files: the computer stores it for the chat.
+        if (state.capable && state.auto) put("auto", JsonPrimitive(true))
         // A new conversation names its model with its first message; afterwards the computer remembers it.
         if (state.sessionId == null) {
             state.choice.model?.let { put("model", JsonPrimitive(it)) }
@@ -1650,6 +1660,55 @@ class Chat(
             if (attempt { api.patchSession(id, body) }.isFailure) {
                 change(generation) { it.copy(capable = !on, failure = ChatFailure(ChatProblem.SETTING_FAILED)) }
             }
+        }
+    }
+
+    /**
+     * Auto mode (#212): the computer answers this conversation's approval cards itself. For a
+     * session the computer knows it is stored there (a new conversation gets it with its
+     * first answer); the coach conversation has its own switch on the computer.
+     */
+    fun setAuto(on: Boolean) {
+        val state = mutable.value
+        val generation = state.generation
+        if (coach) {
+            val view = state.coach ?: return
+            if (view.auto == on) return
+            change(generation) { it.copy(coach = it.coach?.copy(auto = on)) }
+            launchSide {
+                if (attempt { api.coachAuto(on) }.isFailure) {
+                    change(generation) { it.copy(coach = it.coach?.copy(auto = !on), failure = ChatFailure(ChatProblem.SETTING_FAILED)) }
+                }
+            }
+            return
+        }
+        if (state.auto == on) return
+        choiceEdits++
+        change(generation) { it.copy(auto = on) }
+        val id = state.sessionId ?: return
+        launchSide { storeAuto(generation, id, on) }
+    }
+
+    private suspend fun storeAuto(generation: Int, id: String, on: Boolean) {
+        val body = buildJsonObject { put("auto", JsonPrimitive(on)) }
+        if (attempt { api.patchSession(id, body) }.isFailure) {
+            change(generation) { it.copy(auto = !on, failure = ChatFailure(ChatProblem.SETTING_FAILED)) }
+        }
+    }
+
+    /**
+     * Coach (#211): take back what its newest turn changed in the memory. [done] hears
+     * whether it worked (true), or that later changes were in the way or nothing answered.
+     */
+    fun undoCoachChanges(done: (Boolean) -> Unit) {
+        val state = mutable.value
+        val token = state.coach?.lastChanges?.undo?.takeIf { it.isNotBlank() } ?: return
+        val generation = state.generation
+        launchSide {
+            val worked = attempt { api.coachUndo(token) }.isSuccess
+            if (worked) change(generation) { it.copy(coach = it.coach?.copy(lastChanges = null)) }
+            refreshCoach(generation)
+            done(worked)
         }
     }
 
@@ -1870,6 +1929,7 @@ class Chat(
                 val id = data.text("session_id")?.takeIf(::validId)
                 val files = files(data, id ?: mutable.value.sessionId)
                 val proposed = proposals(data)
+                val approved = (data?.get("auto_approved") as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("command") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank) }
                 val servers = (data?.get("mcp_servers") as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("name") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank) }
                 // Another conversation to go to (#164): only the answer of a run that happens now
                 // carries one. Received here, "open" and "new" are done at once; "choose", or any
@@ -1881,7 +1941,7 @@ class Chat(
                     val forwarded = state.forwardedKey != null
                     val switch = item?.let { if (own && !forwarded) it else it.withoutCarry() }?.copy(origin = originOf(state, id))
                     val direct = switch?.takeIf { own && !forwarded && !it.isChoice }
-                    val messages = if (text.isBlank() && files.isEmpty()) state.messages else put(state.messages, ChatMessage(answer, false, text, files = files, servers = servers))
+                    val messages = if (text.isBlank() && files.isEmpty()) state.messages else put(state.messages, ChatMessage(answer, false, text, files = files, servers = servers, autoApproved = approved))
                     if (id != null && id != state.sessionId) state.folder?.let { store.save(it.pointer(id)) }
                     state.copy(
                         messages = messages,

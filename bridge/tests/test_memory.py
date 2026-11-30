@@ -105,7 +105,7 @@ def test_writes_are_refused_when_the_memory_has_a_remote(client, auth, brain):
 
 def test_writes_are_refused_without_a_set_up_memory(client, auth, ask_dir):
     assert client.post("/tasks", headers=auth, json={"title": "x"}).status_code == 503
-    assert client.get("/tasks", headers=auth).json() == {"tasks": []}
+    assert client.get("/tasks", headers=auth).json() == {"tasks": [], "labels": []}
 
 
 def test_event_lifecycle(client, auth, brain):

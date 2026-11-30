@@ -88,6 +88,7 @@ import dev.lifeos.app.ui.screens.ScoresScreen
 import dev.lifeos.app.ui.screens.AllGradesScreen
 import dev.lifeos.app.ui.screens.AssignmentScreen
 import dev.lifeos.app.ui.screens.AllTasksScreen
+import dev.lifeos.app.ui.screens.LabelTasksScreen
 import dev.lifeos.app.ui.screens.Authenticate
 import dev.lifeos.app.ui.screens.CalendarScreen
 import dev.lifeos.app.ui.screens.CourseScreen
@@ -679,6 +680,16 @@ fun LifeOsApp(
                     onPair = openPair,
                     onConnectionClick = openSettings,
                     onShowAll = { navController.navigate(Routes.ALL_TASKS) },
+                    onLabel = { navController.navigate(Routes.labelTasks(it)) },
+                )
+            }
+            composable(Routes.LABEL_TASKS, arguments = listOf(navArgument(Routes.LABEL_ARG) { type = NavType.StringType })) { entry ->
+                LabelTasksScreen(
+                    core,
+                    labelKey = entry.arguments?.getString(Routes.LABEL_ARG).orEmpty(),
+                    onBack = { navController.popBackStack() },
+                    onConnectionClick = openSettings,
+                    onPair = openPair,
                 )
             }
             composable(Routes.ALL_TASKS) {

@@ -702,12 +702,11 @@ def create_app(settings: Settings) -> FastAPI:
         # The first message of a chat a switch started never applies an update by itself.
         may_update = owner and data.get("_continued") is not True
         # The coach conversation runs through this same path, on its own job and
-        # instructions, read-only (coach_chat.py).
+        # instructions (coach_chat.py); since #211 as a run that may change the memory
+        # folder, where such runs are available.
         is_coach = session_id == await asyncio.to_thread(coach_chat.current_id)
-        if is_coach and (is_capable or read_model_choice(data)):
-            raise ClaudeError(
-                "bad_request", 400, "the coach conversation is read-only and uses its own model"
-            )
+        if is_coach and read_model_choice(data):
+            raise ClaudeError("bad_request", 400, "the coach conversation uses its own model")
         when = data.get("when", "queue")
         if when not in ("queue", "now"):
             raise ClaudeError("bad_request", 400, "`when` must be `queue` or `now`")
@@ -762,7 +761,7 @@ def create_app(settings: Settings) -> FastAPI:
         instructions = phone_instructions
         read_only_policy = claude.READ_ONLY
         if is_coach:
-            instructions += "\n\n" + await asyncio.to_thread(coach_chat.context)
+            instructions += "\n\n" + await asyncio.to_thread(coach_chat.context, is_capable)
             loaded = await asyncio.to_thread(memory.context_for_prompt, settings.ask_dir)
             if loaded:
                 instructions += "\n\n" + loaded
@@ -791,6 +790,7 @@ def create_app(settings: Settings) -> FastAPI:
         use_sdk = sdk_pool is not None
         watch = None
         used_servers: list[tuple[str, str]] = []
+        coach_turn: dict = {}  # what the memory looked like before a working coach turn
         if applier.holding:
             # Nothing runs from the moment an approved update found the bridge idle until
             # it restarts (#180). No await lies between this check and the slot.
@@ -838,7 +838,8 @@ def create_app(settings: Settings) -> FastAPI:
                 watch = capable.AuditWatch(session_id)
                 # The owner's personal skills and MCP servers (#162): in every capable
                 # run, once the check with their probes has passed.
-                personal = capable.personal_available()
+                # The coach works with the memory and the web only: no skills, no servers.
+                personal = capable.personal_available() and not is_coach
                 if chosen["skills"]:
                     # The folder's own skills (#91): only after the check with the skill
                     # probes; never silently without them (switch them off instead).
@@ -853,8 +854,12 @@ def create_app(settings: Settings) -> FastAPI:
                     prompt = skills.check_prompt(prompt, offer.names)
                 # MCP servers the owner approved (#108, #162): exactly those, unchanged,
                 # and only after the check with the MCP probes.
-                servers = await asyncio.to_thread(
-                    mcp_servers.for_run, cwd, settings.personal_mcp_file if personal else None
+                servers = (
+                    {}
+                    if is_coach
+                    else await asyncio.to_thread(
+                        mcp_servers.for_run, cwd, settings.personal_mcp_file if personal else None
+                    )
                 )
                 if servers:
                     await capable.mcp_available(settings, cwd)
@@ -880,6 +885,21 @@ def create_app(settings: Settings) -> FastAPI:
                     open_network=open_network, github_token=token,
                 )  # fmt: skip
                 run_args |= {"policy": policy, "observer": watch}
+                if use_sdk:
+                    # Auto mode (#212): the owner's standing yes to this chat's approval
+                    # cards; the coach conversation keeps its own switch. A message the
+                    # owner sent with ``"auto": true`` stores it for the chat (a new chat
+                    # has no session to set it on before its first message).
+                    if data.get("auto") is True and owner and not is_coach and not chosen["auto"]:
+                        await asyncio.to_thread(
+                            session_meta.update_session, session_id, {"auto": True}
+                        )
+                        chosen = {**chosen, "auto": True}
+                    run_args["auto"] = (
+                        await asyncio.to_thread(coach_chat.auto) if is_coach else chosen["auto"]
+                    )
+                if is_coach:
+                    coach_turn["before"] = await asyncio.to_thread(coach_chat.open_turn, settings)
             elif read_only_policy is not claude.READ_ONLY:
                 run_args["policy"] = read_only_policy
             if use_sdk:
@@ -971,6 +991,15 @@ def create_app(settings: Settings) -> FastAPI:
                         with_files(payload, session_id, cwd)
                         if watch is not None:
                             payload["refused_actions"] = watch.refused_actions()
+                            approved = watch.auto_approved()
+                            if approved:
+                                payload["auto_approved"] = approved
+                        if coach_turn:
+                            # The turn's changes in the memory as one undo (#211).
+                            payload["coach_changes"] = await asyncio.to_thread(
+                                coach_chat.close_turn, settings,
+                                coach_turn.pop("before"), memory.now_local(),
+                            )  # fmt: skip
                         if is_capable:
                             with_installs(payload, session_id, cwd)
                             with_update(payload, session_id, cwd, may_update)
@@ -991,6 +1020,12 @@ def create_app(settings: Settings) -> FastAPI:
             except ClaudeError as error:
                 yield "error", {"error": error.code, "message": error.message}
             finally:
+                if "before" in coach_turn:
+                    # A turn that failed or was stopped: what it changed is still one undo.
+                    with contextlib.suppress(Exception):
+                        coach_chat.close_turn(
+                            settings, coach_turn.pop("before"), memory.now_local()
+                        )
                 finish(session_id)
 
         if not streaming:  # capable run for a client that wants one JSON answer
@@ -1754,17 +1789,20 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.patch("/tasks/{task_id}")
     async def update_task(task_id: str, request: Request):
-        """Change a task. Body: any of ``{"title", "due": "YYYY-MM-DD" | null, "note"}``.
+        """Change a task. Body: any of ``{"title", "due": "YYYY-MM-DD" | null, "note",
+        "label"}``.
 
-        A ``null`` (or blank) ``note`` removes the note, as ``null`` removes the date.
+        A ``null`` (or blank) ``note`` removes the note, as ``null`` removes the date and
+        the label. ``label`` is the label's name in the owner's words (#213).
         """
         data = await read_json_object(request)
         return (await asyncio.to_thread(memory.update_task, brain, task_id, data)).as_json()
 
     @app.get("/tasks")
     async def list_tasks():
-        """Open tasks, in the order of the file."""
-        return {"tasks": [t.as_json() for t in await asyncio.to_thread(memory.list_tasks, brain)]}
+        """Open tasks, in the order of the file, and ``labels``: id and name of every
+        label (a task's ``project``) an open task carries (#213)."""
+        return await asyncio.to_thread(memory.tasks_view, brain)
 
     @app.get("/tasks/history")
     async def task_history(day: str | None = None, days: int = 14):
@@ -1775,7 +1813,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/tasks", status_code=201)
     async def add_task(request: Request):
-        """Body: ``{"title", "due"?: "YYYY-MM-DD", "project"?, "course"?, "note"?, "client_id"?}``.
+        """Body: ``{"title", "due"?: "YYYY-MM-DD", "label"?, "project"?, "course"?, "note"?,
+        "client_id"?}``. ``label`` is a label's name; it is stored as ``project`` (#213).
 
         A repeat with a known ``client_id`` answers 200 with the stored task and
         writes nothing; the same ``client_id`` with other fields answers 409.
@@ -1945,6 +1984,7 @@ def create_app(settings: Settings) -> FastAPI:
         chat = jobs["coach_chat"]
         return {
             **view,
+            "can_change": await asyncio.to_thread(coach_mode) == "capable",
             "model": chat["model"],
             "effort": chat["effort"],
             "usage": chat["usage"],
@@ -1990,15 +2030,18 @@ def create_app(settings: Settings) -> FastAPI:
     async def coach_conversation_message(request: Request):
         """Body as for a session message: ``{"prompt", "stream"?, "interactive"?, "when"?}``.
 
-        Read-only, on the coach's own model. A conversation that grew too long is
-        compacted first (one more run), and the message goes to the new session.
+        On the coach's own model. The bridge picks the mode itself (#211): a run that
+        may change the memory folder where such runs are available, else read-only. A
+        conversation that grew too long is compacted first (one more run), and the
+        message goes to the new session.
         """
         data = await read_json_object(request)
         read_prompt(data)
         if data.get("mode", "read_only") != "read_only" or read_model_choice(data):
             raise ClaudeError(
-                "bad_request", 400, "the coach conversation is read-only and uses its own model"
-            )
+                "bad_request", 400,
+                "the coach conversation picks its mode itself and uses its own model",
+            )  # fmt: skip
         # Decided before the compaction starts, so its event is never lost.
         streamed_compaction = bool(data.get("stream")) and await asyncio.to_thread(
             coach_chat.too_long, settings
@@ -2054,9 +2097,34 @@ def create_app(settings: Settings) -> FastAPI:
 
     async def coach_message(data: dict, session_id: str):
         resume = await asyncio.to_thread(coach_chat.started, settings, session_id)
+        mode = await asyncio.to_thread(coach_mode)
         return await run_prompt(
-            {**data, "_owner": True}, session_id=session_id, resume=resume, cwd=settings.ask_dir
-        )
+            {**data, "_owner": True, "mode": mode},
+            session_id=session_id, resume=resume, cwd=settings.ask_dir,
+        )  # fmt: skip
+
+    def coach_mode() -> str:
+        """``capable`` where a run may change the memory folder (#211), else ``read_only``."""
+        try:
+            capable.require_available(settings, settings.ask_dir)
+        except ClaudeError:
+            return "read_only"
+        return "capable" if sdk_pool is not None else "read_only"
+
+    @app.put("/coach/chat/settings")
+    async def coach_conversation_settings(request: Request):
+        """Body: ``{"auto": bool}``, the coach conversation's auto mode (#212)."""
+        data = await read_json_object(request)
+        if set(data) != {"auto"}:
+            raise ClaudeError("bad_request", 400, "allowed fields: auto")
+        return await asyncio.to_thread(coach_chat.set_auto, data["auto"])
+
+    @app.post("/coach/chat/undo")
+    async def coach_conversation_undo(request: Request):
+        """Body: ``{"undo": token}``: take back what one coach turn changed in the memory
+        (#211), as one new commit. ``409 cannot_undo`` when later changes are in the way."""
+        data = await read_json_object(request)
+        return await asyncio.to_thread(coach_chat.undo_turn, settings, data.get("undo"))
 
     async def coach_stream_after_compaction(prepare: asyncio.Task, data: dict):
         while True:

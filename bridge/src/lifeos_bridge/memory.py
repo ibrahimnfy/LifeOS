@@ -8,6 +8,7 @@ the computer.
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import os
@@ -70,11 +71,19 @@ def check_repo(memory: Path) -> None:
         raise unavailable("the memory folder has a git remote; it must be local only")
 
 
-def commit(memory: Path, message: str, paths: list[str], author: str | None = None) -> bool:
+# The commits the bridge made itself, newest last: a coach turn's undo (#211) leaves
+# them alone when they fall between the turn's own commits.
+OWN_COMMITS: collections.deque[str] = collections.deque(maxlen=2000)
+
+
+def commit(
+    memory: Path, message: str, paths: list[str], author: str | None = None, *, own: bool = True
+) -> bool:
     """Commit ``paths``. Returns False when nothing changed.
 
     ``author`` names another writer of the bridge (the consolidation run), so
     its commits are easy to recognise and to undo with one ``git revert``.
+    ``own``: the commit is the bridge's own work (see :data:`OWN_COMMITS`).
     """
     added = _git(memory, "add", "--", *paths)
     if added.returncode != 0:
@@ -89,6 +98,10 @@ def commit(memory: Path, message: str, paths: list[str], author: str | None = No
     done = _git(memory, *identity, "commit", "-q", "-m", message, "--", *paths)
     if done.returncode != 0:
         raise unavailable("the change could not be committed in the memory folder")
+    if own:
+        head = _git(memory, "rev-parse", "HEAD")
+        if head.returncode == 0:
+            OWN_COMMITS.append(head.stdout.strip())
     return True
 
 
@@ -672,6 +685,83 @@ def read_task_note(value: object) -> str | None:
     return note.replace("(", "[").replace(")", "]")
 
 
+LABELS_FILE = "labels.md"
+LABELS_HEADER = (
+    "# Labels\n\n"
+    "The names of the labels tasks are grouped by. A task carries its label as "
+    "`(project: <id>)`; one line here per label: `- <id> | <name>`.\n\n"
+)
+MAX_LABEL = 60
+LABEL_LINE = re.compile(r"^- ([a-z0-9][a-z0-9-]*) \| (.+?)\s*$")
+_LABEL_LETTERS = str.maketrans("ıİğĞşŞçÇöÖüÜ", "iIgGsScCoOuU")
+
+
+def label_id(name: str) -> str:
+    """The id a label's name is stored under: lower-case ASCII words joined by ``-``."""
+    plain = unicodedata.normalize("NFKD", name.translate(_LABEL_LETTERS))
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch)).lower()
+    found = re.sub(r"[^a-z0-9]+", "-", plain).strip("-")
+    if not found:
+        raise bad("`label` must contain a letter or a digit")
+    return found[:80].rstrip("-")
+
+
+def label_names(memory: Path) -> dict[str, str]:
+    """Label id to the name the owner gave it (``labels.md``)."""
+    names: dict[str, str] = {}
+    for line in read_text(memory / LABELS_FILE).splitlines():
+        match = LABEL_LINE.match(line)
+        if match:
+            names[match.group(1)] = match.group(2)
+    return names
+
+
+def label_name(label: str, names: dict[str, str]) -> str:
+    """The name to show for a label id: the owner's, else the id as words."""
+    return names.get(label) or label.replace("-", " ").capitalize()
+
+
+def _read_label(value: object) -> tuple[str, str]:
+    """A label as the owner wrote it: its id and its name."""
+    name = clean_line(value, "label", MAX_LABEL)
+    if any(ch in name for ch in "()|^"):
+        raise bad("`label` must not contain brackets, `|` or `^`")
+    return label_id(name), name
+
+
+def _remember_label(memory: Path, label: str, name: str) -> list[str]:
+    """Keep a new label's name; the files to commit (the caller holds the lock)."""
+    if label in label_names(memory) or name in (label, label_name(label, {})):
+        return []  # known, or nothing the id does not already say
+    path = memory / LABELS_FILE
+    current = read_text(path) or LABELS_HEADER
+    if not current.endswith("\n"):
+        current += "\n"
+    write_text(path, current + f"- {label} | {name}\n")
+    return [LABELS_FILE]
+
+
+def tasks_view(memory: Path) -> dict:
+    """Open tasks in file order, and the names of the labels they carry."""
+    tasks = list_tasks(memory)
+    names = label_names(memory)
+    used = sorted({t.fields["project"] for t in tasks if t.fields.get("project")})
+    return {
+        "tasks": [t.as_json() for t in tasks],
+        "labels": [{"id": label, "name": label_name(label, names)} for label in used],
+    }
+
+
+def _with_label(data: dict) -> tuple[dict, tuple[str, str] | None]:
+    """``label`` (the owner's words) becomes ``project`` (its id); also the name to keep."""
+    if data.get("label") is None:
+        return {k: v for k, v in data.items() if k != "label"}, None
+    if data.get("project") is not None:
+        raise bad("give `label` or `project`, not both")
+    label = _read_label(data["label"])
+    return {**{k: v for k, v in data.items() if k != "label"}, "project": label[0]}, label
+
+
 def _task_fields(data: dict) -> tuple[str, dict[str, str]]:
     """Title and fields of a new task, validated."""
     unknown = set(data) - {"title", "due", "project", "course", "note"}
@@ -746,6 +836,7 @@ def save_task(memory: Path, data: dict, now: datetime | None = None) -> dict:
     """
     data = dict(data)
     phone_id = read_client_id(data.pop("client_id", None))
+    data, label = _with_label(data)
     title, fields = _task_fields(data)
     fingerprint = _fingerprint("task", {"title": title, **fields})
     now = now or now_local()
@@ -758,6 +849,8 @@ def save_task(memory: Path, data: dict, now: datetime | None = None) -> dict:
             return {**body, "client_id": phone_id, "repeat": True}
         task = _append_task(memory, title, {**fields, "added": now.date().isoformat()}, now)
         paths = ["tasks.md"]
+        if label is not None:
+            paths += _remember_label(memory, *label)
         if phone_id is not None:
             _remember(memory, phone_id, "task", task.id, fingerprint)
             paths.append(IDS_FILE)
@@ -767,23 +860,29 @@ def save_task(memory: Path, data: dict, now: datetime | None = None) -> dict:
 
 def add_task(memory: Path, data: dict, now: datetime | None = None) -> Task:
     """Add a task (no phone id)."""
+    data, label = _with_label(dict(data))
     title, fields = _task_fields(data)
     now = now or now_local()
     with LOCK:
         check_repo(memory)
         task = _append_task(memory, title, {**fields, "added": now.date().isoformat()}, now)
-        commit(memory, "Add a task from the phone", ["tasks.md"])
+        paths = ["tasks.md", *(_remember_label(memory, *label) if label else [])]
+        commit(memory, "Add a task from the phone", paths)
     return task
 
 
 def update_task(memory: Path, task_id: str, data: dict, *, commit_now: bool = True) -> Task:
-    """Change a task's title, due date or note (``null`` removes the date or the note).
+    """Change a task's title, due date, note or label (``null`` removes the date, the
+    note or the label).
 
-    Every other mark of the line (course, assignment, the coach's ``next`` …) is kept.
+    ``label`` is the owner's name for it (a new one is kept in ``labels.md``); it is
+    stored as the task's ``project``. Every other mark of the line (course, assignment,
+    the coach's ``next`` …) is kept.
     """
-    if not data or set(data) - {"title", "due", "note"}:
-        raise bad("allowed fields: title, due, note")
+    if not data or set(data) - {"title", "due", "note", "label"}:
+        raise bad("allowed fields: title, due, note, label")
     note = read_task_note(data["note"]) if "note" in data else None
+    label = _read_label(data["label"]) if data.get("label") is not None else None
     with LOCK:
         check_repo(memory)
         path = memory / "tasks.md"
@@ -809,10 +908,19 @@ def update_task(memory: Path, task_id: str, data: dict, *, commit_now: bool = Tr
                     task.fields.pop("note", None)
                 else:
                     task.fields["note"] = note  # a new note goes last, a changed one stays put
+            paths = ["tasks.md"]
+            if "label" in data:
+                task.fields.pop("project", None)
+                if label is not None:
+                    fields = {"project": label[0], **task.fields}
+                    if "due" in fields:  # the date stays the first mark
+                        fields = {"due": fields["due"], **fields}
+                    task.fields = fields
+                    paths += _remember_label(memory, *label)
             lines[index] = task.line()
             write_text(path, "\n".join(lines) + "\n")
             if commit_now:
-                commit(memory, "Edit a task", ["tasks.md"])
+                commit(memory, "Edit a task", paths)
             return task
     raise ClaudeError("task_not_found", 404, "no open task has this id")
 

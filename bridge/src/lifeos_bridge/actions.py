@@ -178,6 +178,7 @@ ACTIONS: tuple[Action, ...] = (
             Param("title", "text", "the task", True, limit=200),
             Param("due", "date", "due date"),
             Param("note", "text", "a note on the task"),
+            Param("label", "text", "the label (group) the owner names for the task", limit=60),
         ),
         undo="moves the task to the trash",
         routes=("POST /tasks",),
@@ -198,14 +199,16 @@ ACTIONS: tuple[Action, ...] = (
     ),
     Action(
         "edit_task",
-        'Change an open task: title, due date ("none" removes it) or note.',
+        'Change an open task: title, due date ("none" removes it), note or label '
+        '("none" removes it).',
         (
             Param("task", "text", "words that find the task", True),
             Param("title", "text", "the new title", limit=200),
             Param("due", "text", "the new due date YYYY-MM-DD, or none"),
             Param("note", "text", "the new note"),
+            Param("label", "text", "the new label (group), or none", limit=60),
         ),
-        undo="puts the old title, date and note back",
+        undo="puts the old title, date, note and label back",
         routes=("PATCH /tasks/{task_id}",),
     ),
     Action(
@@ -443,6 +446,8 @@ EXEMPT_ROUTES: dict[str, str] = {
     "POST /coach/question/skip": "a button on the coach's question card",
     "PUT /coach/settings": "a setting: changed on the Settings screen (open_screen settings)",
     "POST /coach/chat/compact": "a maintenance step of the coach conversation, on its screen",
+    "POST /coach/chat/undo": "the Undo under the coach's answer: takes that turn's changes back",
+    "PUT /coach/chat/settings": "a setting of the coach conversation (auto mode), on its screen",
     "POST /courses/{course_id}/seen": "the app marks what it showed, by itself",
     "POST /courses/{course_id}/resources/refresh": "a button on the course's Resources tab",
     "POST /courses/{course_id}/resources/{index}/offer": "a download from the Resources tab",
@@ -464,6 +469,7 @@ EXEMPT_ROUTES: dict[str, str] = {
 EXEMPT_SCREENS: dict[str, str] = {
     "PAIR": "pairing is done on the phone with the computer's code, never by a request",
     "SECTION": "the placeholder of More sections that are not built yet",
+    "LABEL_TASKS": "the tasks of one label: opened from its row on the tasks screen (open_screen)",
 }
 
 
@@ -945,9 +951,14 @@ def _edit_task(ctx: Context, p: dict) -> Outcome:
         changes["due"] = None if fold(due) in ("none", "yok", "-") else due
     if "note" in p:
         changes["note"] = p["note"]
+    if "label" in p:
+        label = p["label"].strip()
+        changes["label"] = None if fold(label) in ("none", "yok", "-") else label
     if not changes:
         raise ClaudeError("bad_request", 400, "nothing to change")
-    before = {"title": task.title, "due": task.fields.get("due"), "note": task.fields.get("note")}
+    old = task.fields.get("project")
+    before = {"title": task.title, "due": task.fields.get("due"), "note": task.fields.get("note"),
+              "label": old and memory.label_name(old, memory.label_names(ctx.brain))}  # fmt: skip
     changed = memory.update_task(ctx.brain, task.id, changes)
 
     def back() -> None:

@@ -76,6 +76,8 @@ data class SessionSummary(
     val skills: Boolean = false,
     /** "May change files" as the owner set it for this chat (#200); it stays with the chat. */
     val capable: Boolean = false,
+    /** Auto mode as the owner set it for this chat (#212): its approval cards are answered by themselves. */
+    val auto: Boolean = false,
     /** What the computer found as the title, whatever the owner named the session. */
     @SerialName("detected_title") val detectedTitle: String = "",
     /**
@@ -233,6 +235,12 @@ data class CoachChatView(
     val effort: String? = null,
     val usage: JobUsagePeriods = JobUsagePeriods(),
     @SerialName("morning_usage") val morningUsage: JobUsagePeriods = JobUsagePeriods(),
+    /** The coach may change the memory folder and search the web here (#211); false: read-only. */
+    @SerialName("can_change") val canChange: Boolean = false,
+    /** The coach conversation's auto mode (#212): approval cards are answered by themselves. */
+    val auto: Boolean = false,
+    /** What the coach's newest turn changed in the memory, while it can be taken back (#211). */
+    @SerialName("last_changes") val lastChanges: CoachChanges? = null,
 ) {
     /** The next message is answered only after the conversation was tidied up (one more run). */
     val dueForCompaction: Boolean get() = compactAtBytes > 0 && transcriptBytes >= compactAtBytes
@@ -240,6 +248,10 @@ data class CoachChatView(
     /** How full the conversation is before it is tidied up, 0 to 100. */
     val fullPercent: Int get() = if (compactAtBytes <= 0) 0 else (transcriptBytes * 100 / compactAtBytes).coerceIn(0, 100).toInt()
 }
+
+/** What one coach turn changed in the memory (#211): [undo] takes it back as one step. */
+@Serializable
+data class CoachChanges(val undo: String = "", val at: String = "", val commits: Int = 0, val files: Int = 0)
 
 /** `POST /coach/chat/compact`: the files that got new facts, whether a summary was kept, the new session. */
 @Serializable

@@ -144,6 +144,8 @@ documented here as they are built.
 | GET | `/coach/chat` | yes | The coach conversation: session id, size, summary, model, usage (apart from the morning run) |
 | POST | `/coach/chat/messages` | yes | A message to the coach (compacts first when the conversation is long) |
 | POST | `/coach/chat/compact` | yes | Compacts the coach conversation now |
+| POST | `/coach/chat/undo` | yes | Takes back what one coach turn changed in the memory |
+| PUT | `/coach/chat/settings` | yes | The coach conversation's auto mode |
 | GET | `/moodle/status` | yes | Whether the Moodle sign-in is set up, its age and state |
 | POST | `/moodle/signin/start` | yes | Sign-in from the phone (#100): the site's launch link with a one-time passport (`link`, `wwwroot`, `passport`, `scheme`, `expires_in` 600 s); the sign-in button chosen at the computer is reused; never asks anything. `502 signin_unavailable` when the site cannot be asked |
 | POST | `/moodle/signin/finish` | yes | Body `{"address": "moodlemobile://token=…"}`: checked against the waiting passport (used up by this call), tested at the site, and only then stored like `scripts/moodle-login` does; answers `{"stored", "release", "missing"}`, never the token. `409 signin_not_started`, `400 signin_mismatch`, `400 token_rejected`, `502 signin_unavailable` |
@@ -1963,7 +1965,7 @@ summary. `GET /coach/chat` → `{"session_id", "started", "transcript_bytes",
 "morning_usage": {"today", "week"}}`. `POST /coach/chat/messages` answers
 like `POST /sessions/{id}/messages` (also streaming), plus `"compacted":
 {"facts", "summary", "session_id"}` when a compaction ran first; a model
-choice or `"mode": "capable"` is refused (`400`). **Streamed, with a
+choice or a `"mode"` from the client is refused (`400`). **Streamed, with a
 compaction first:** one stream that sends `keepalive {}` every 20 seconds
 while the compaction runs, then `compacted {"facts", "summary": bool,
 "session_id"}`, then the message's own events (`session`, `delta`, …,
@@ -1976,7 +1978,48 @@ compaction is finished even when the client goes away, and it is never
 interrupted: `POST /sessions/{id}/cancel` on the session being compacted
 answers `409 compaction_running`, and a message sent with `"when": "now"`
 or `…/send-now` waits behind it (`"interrupted_current_run": false`).
-Manual check:
+
+**A working conversation (#211).** Where runs that may change files are
+available in the memory folder (the guardrail check passed, SDK runner), a
+coach message runs as one: the coach may change the memory folder and, with
+the open network, search the web; no skills, no MCP servers. The bridge picks
+the mode (`"can_change"` in `GET /coach/chat` says which); elsewhere the
+conversation is read-only as before. What a turn changed in the memory is
+remembered as that turn's commits (what it left uncommitted is committed by
+the bridge as `Coach: changes of one turn`); the `done` event carries
+`"coach_changes": {"undo", "at", "commits", "files"}` or `null`, and
+`GET /coach/chat` carries the newest as `"last_changes"` until it is undone.
+`POST /coach/chat/undo` with `{"undo": token}` reverts those commits in one
+new commit (`{"undone": true, "repeat": bool}`; `404 undo_expired` for an
+unknown token, `409 cannot_undo` when later changes are in the way, and then
+nothing is changed). `PUT /coach/chat/settings` with `{"auto": bool}` is the
+conversation's auto mode (see "Auto mode" below); `"auto"` in `GET
+/coach/chat`. Manual check: ask the coach to add two tasks, see them in
+`GET /tasks`, then
+
+```
+curl -s -H "$H" $B/coach/chat | python3 -c 'import json,sys; print(json.load(sys.stdin)["last_changes"])'
+curl -s -H "$H" -H "$J" -d '{"undo":"<token>"}' $B/coach/chat/undo   # the tasks are gone again
+git -C ~/brain log -1 --format=%s    # "Undo the coach's changes of one turn"
+```
+
+**Auto mode (#212).** `PATCH /sessions/{id}` takes `"auto": bool`, and a
+message that may change files may carry `"auto": true` (stored for the
+chat). While it is on, an approval card of the chat's runs is not shown: the
+bridge approves it at once, writes `approved` with `"why": "auto"` to the
+audit log, sends an `auto_approved {"category", "reason", "command"}` event
+and lists them in the `done` event as `"auto_approved": [{"category",
+"command"}]`. Everything that is refused without a card stays refused.
+Manual check: in a chat with "may change files" and auto on, ask for
+`rm` of a scratch file: no card appears and the answer lists the command.
+
+**Task labels (#213).** `POST /tasks` and `PATCH /tasks/{id}` take
+`"label"`: the label's name in the owner's words (`null` in a `PATCH`
+removes it). It is stored as the task's `project` under an id made from the
+name; a new name is kept in `labels.md` of the memory folder. `GET /tasks`
+returns `"labels": [{"id", "name"}]` for the labels open tasks carry.
+
+Manual check of the conversation itself:
 
 ```
 curl -s -H "$H" -H "$J" -d '{"prompt":"What should I start with today?"}' $B/coach/chat/messages

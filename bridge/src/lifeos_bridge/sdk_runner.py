@@ -417,13 +417,15 @@ class Turn:
 
     ``answering``: a client streams this turn and can answer questions. While
     the owner is asked (``waiting``), the run's time limit is paused; the
-    time spent is added to ``waited``.
+    time spent is added to ``waited``. ``auto``: the chat's auto mode (#212), the
+    owner's standing yes to this turn's approval cards.
     """
 
-    def __init__(self, answering: bool = False) -> None:
+    def __init__(self, answering: bool = False, auto: bool = False) -> None:
         self.queue: asyncio.Queue = asyncio.Queue()
         self.over = asyncio.Event()
         self.answering = answering
+        self.auto = auto
         self.waiting = 0
         self.waited = 0.0
 
@@ -580,11 +582,11 @@ class LiveSession:
             await asyncio.wait({self._task})
 
     # -- turns ------------------------------------------------------------------
-    async def send(self, prompt: str, *, answering: bool = False) -> Turn:
+    async def send(self, prompt: str, *, answering: bool = False, auto: bool = False) -> Turn:
         """Start a turn; its messages, and a ClaudeError if the process ends, go to its queue."""
         if not self.idle:
             raise ClaudeError("session_in_use", 409, "this session is already answering a prompt")
-        turn = self._turn = Turn(answering)
+        turn = self._turn = Turn(answering, auto)
         self.last_used = time.monotonic()
         try:
             await self.client.query(prompt)
@@ -709,6 +711,18 @@ class LiveSession:
             return PermissionResultDeny(message=AUDIT_NOTE)
         card = {"tool": "Bash", "command": command, "folder": str(self.launch.cwd),
                 "category": category, "reason": reason}  # fmt: skip
+        turn = self._turn
+        if turn is not None and turn.auto and not turn.over.is_set():
+            # Auto mode (#212): the owner's standing yes for this chat. Everything above
+            # stays as it is (what is never allowed was refused before this point); the
+            # command runs inside the sandbox like one approved on a card, and the chat
+            # gets a line saying so.
+            if not _audit(record, "approved", AUTO):
+                return PermissionResultDeny(message=AUDIT_NOTE)
+            turn.queue.put_nowait(("auto_approved", {
+                "category": category, "reason": reason, "command": command[:MAX_SHOWN_COMMAND],
+            }))  # fmt: skip
+            return PermissionResultAllow(updated_input=tool_input)
         outcome, answer = await self._ask(APPROVAL, card)
         approved = outcome == ANSWERED and bool(answer and answer.get("approve"))
         why = "owner" if outcome == ANSWERED else outcome
@@ -741,6 +755,10 @@ def _wake_phones(kind: str, session_id: str) -> None:
     task = asyncio.create_task(asyncio.to_thread(push.send_hint, kind, session_id))
     _hints.add(task)
     task.add_done_callback(_hints.discard)
+
+
+AUTO = "auto"  # the ``why`` of an approval the chat's auto mode gave (#212)
+MAX_SHOWN_COMMAND = 300
 
 
 def _audit(record: dict, decision: str, why: str = "") -> bool:
@@ -864,6 +882,7 @@ async def _events(
     observer: Callable[[dict], None] | None = None,
     advisor: str | None = None,
     job: str = "chat",
+    auto: bool = False,
 ) -> AsyncIterator[tuple[str, Any]]:
     """``delta``, ``progress`` and ``interaction`` events, then ``("done", RunResult)``;
     failures raise.
@@ -882,7 +901,7 @@ async def _events(
     live = await pool.session_for(session_id, launch, resume=resume, name=name)
     if on_process is not None:
         on_process(live)
-    turn = await live.send(prompt, answering=answering)
+    turn = await live.send(prompt, answering=answering, auto=auto and policy.capable)
     final: ResultMessage | None = None
     loop = asyncio.get_running_loop()
     limit = settings.capable_timeout if policy.capable else settings.ask_timeout
@@ -905,7 +924,7 @@ async def _events(
                 item = await asyncio.wait_for(turn.queue.get(), left)
             if isinstance(item, ClaudeError):
                 raise item
-            if isinstance(item, tuple):  # ("interaction" | "interaction_closed", data)
+            if isinstance(item, tuple):  # an interaction opened or closed, or "auto_approved"
                 yield item
             elif isinstance(item, ResultMessage):
                 final = item
@@ -958,6 +977,7 @@ async def stream(
     observer: Callable[[dict], None] | None = None,
     answering: bool = True,
     job: str = "chat",
+    auto: bool = False,
 ) -> AsyncIterator[tuple[str, dict]]:
     """Same events as ``claude.stream``: ``delta``s, then one ``done`` or ``error``.
 
@@ -968,13 +988,13 @@ async def stream(
         pool, settings, prompt, session_id=session_id, resume=resume, cwd=cwd, name=name,
         grace=grace, context=context, model=model, effort=effort, on_process=on_process,
         answering=answering, policy=policy, observer=observer,
-        advisor=advisor, job=job,
+        advisor=advisor, job=job, auto=auto,
     )  # fmt: skip
     try:
         # Closed at once when the caller goes away, so an abandoned turn is ended now.
         async with contextlib.aclosing(events):
             async for event, payload in events:
-                if event in ("delta", "progress", "interaction", "interaction_closed", "keepalive"):
+                if event != "done":  # a delta, progress, an interaction, a keep-alive, ...
                     yield event, payload
                     continue
                 result: RunResult = payload
@@ -1011,13 +1031,14 @@ async def run(
     observer: Callable[[dict], None] | None = None,
     answering: bool = False,  # accepted for symmetry: nobody can answer a run that is not streamed
     job: str = "chat",
+    auto: bool = False,
 ) -> RunResult:
     """Same as ``claude.run``: the whole answer, or a ClaudeError."""
     events = _events(
         pool, settings, prompt, session_id=session_id, resume=resume, cwd=cwd, name=name,
         grace=grace, context=context, model=model, effort=effort, on_process=on_process,
         policy=policy, observer=observer,
-        advisor=advisor, job=job,
+        advisor=advisor, job=job, auto=auto,
     )  # fmt: skip
     async with contextlib.aclosing(events):
         async for event, payload in events:

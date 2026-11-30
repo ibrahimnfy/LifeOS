@@ -1288,4 +1288,39 @@
     <string name="settings_home_reset">Kutucuk yerleşimini sıfırla</string>
     <string name="settings_home_reset_done">Kutucuklar ilk yerlerine döndü.</string>
     <string name="command_result_home_style">Ana ekran değiştirildi</string>
+
+    <!-- Fourteenth round: task groups (#213), auto mode (#212), the working coach (#211) -->
+    <string name="tasks_labels">Gruplar</string>
+    <string name="tasks_this_week">Bu hafta</string>
+    <string name="tasks_later">Sonra</string>
+    <plurals name="tasks_label_count">
+        <item quantity="one">%d görev</item>
+        <item quantity="other">%d görev</item>
+    </plurals>
+    <string name="tasks_label_nearest">en yakın: %1$s</string>
+    <string name="tasks_label_empty">Bu grupta açık görev yok.</string>
+    <string name="tasks_add_label">Grup</string>
+    <string name="task_label_none">Grup yok</string>
+    <string name="task_label">Grup: %1$s</string>
+    <string name="task_label_pick">Grup seç</string>
+    <string name="task_label_new">Yeni grup</string>
+    <string name="task_label_add">Kullan</string>
+    <string name="chat_auto_toggle">Bu konuşmada onay isteklerini otomatik yanıtla</string>
+    <string name="chat_auto_on">Otomatik</string>
+    <string name="chat_auto_off">Bana sor</string>
+    <string name="chat_auto_note">Otomatik mod: silme, gönderme (push), kurulum ve denetlenemeyen komutlar sana sorulmadan çalışır. Hiç izin verilmeyenler yine reddedilir. Her biri cevabın altında listelenir.</string>
+    <plurals name="chat_auto_approved">
+        <item quantity="one">Otomatik mod %d komutu onayladı:</item>
+        <item quantity="other">Otomatik mod %d komutu onayladı:</item>
+    </plurals>
+    <string name="coach_mode_working">Hafızanı değiştirebilir</string>
+    <string name="coach_work">Koç neler yapabilir</string>
+    <string name="coach_work_note">Koç görev, not ve takvim kayıtlarını kendisi ekler, düzenler, kaldırır ve web\'de araştırma yapabilir. Yalnızca hafıza klasörüne yazar. Bir cevabın yaptığı değişiklikler o cevabın altından geri alınabilir.</string>
+    <string name="coach_work_off_note">Koç şu an salt okunur: bilgisayarda dosya değiştiren çalışmaların güvenlik denetimi geçmedi.</string>
+    <plurals name="coach_changes">
+        <item quantity="one">Koç hafızanda %d dosyayı değiştirdi</item>
+        <item quantity="other">Koç hafızanda %d dosyayı değiştirdi</item>
+    </plurals>
+    <string name="coach_changes_undone">Koçun değişiklikleri geri alındı</string>
+    <string name="coach_changes_undo_failed">Geri alınamadı: aynı yerler sonradan değişti ya da bilgisayar cevap vermedi</string>
 </resources>

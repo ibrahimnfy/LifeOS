@@ -37,10 +37,6 @@ import dev.lifeos.app.data.CoachChatView
 import dev.lifeos.app.data.JobUsage
 import dev.lifeos.app.data.UsageNumbers
 import dev.lifeos.app.ui.components.MarkdownText
-import dev.lifeos.app.data.CommandBar
-import dev.lifeos.app.ui.components.Ask
-import dev.lifeos.app.ui.components.AskPhase
-import dev.lifeos.app.ui.components.CoachAct
 import dev.lifeos.app.ui.components.CommandHooks
 import dev.lifeos.app.ui.components.SecondaryButton
 import dev.lifeos.app.ui.components.TopBar
@@ -55,9 +51,10 @@ import java.time.OffsetDateTime
 
 /**
  * The one conversation with the coach (#114): opened from the coach card on Today and from the
- * pinned entry of the Chat tab. It is read-only and always on the coach's model, so it has
- * neither the model control nor "Changes allowed"; its plan usage stands under the top bar,
- * apart from the morning run's.
+ * pinned entry of the Chat tab. It is always on the coach's model and the computer picks its
+ * mode (#211: a working conversation that may change the memory folder, where that is
+ * available), so it has neither the model control nor "Changes allowed"; its plan usage
+ * stands under the top bar, apart from the morning run's.
  */
 @Composable
 fun CoachScreen(
@@ -68,8 +65,8 @@ fun CoachScreen(
     onSessions: () -> Unit,
     /** Another conversation the coach was asked to open (#164): it opens in Chat. */
     onSwitch: (dev.lifeos.app.data.ChatSwitch) -> Unit = {},
-    /** The command interpreter and the app's way to do what it hands over (#204); null: plain conversation. */
-    hooks: CommandHooks? = null,
+    /** Not used since #211 (the coach is no longer behind the interpreter); kept for the callers. */
+    @Suppress("UNUSED_PARAMETER") hooks: CommandHooks? = null,
 ) {
     val chat = core.coach
     val state by chat.state.collectAsStateWithLifecycle()
@@ -84,57 +81,30 @@ fun CoachScreen(
     ) {
         TopBar(
             title = stringResource(R.string.coach_conversation),
-            subtitle = listOfNotNull(stringResource(R.string.chat_mode_read_only), view?.model, view?.effort).joinToString(" · "),
+            subtitle = listOfNotNull(
+                view?.let { stringResource(if (it.canChange) R.string.coach_mode_working else R.string.chat_mode_read_only) },
+                stringResource(R.string.chat_auto_on).takeIf { view?.auto == true },
+                view?.model,
+                view?.effort,
+            ).joinToString(" · "),
             onBack = onBack,
             onConnectionClick = onConnectionClick,
             actions = { TopBarAction(LifeIcons.Activity, stringResource(R.string.coach_about), enabled = view != null, onClick = { about = true }) },
         )
         if (view != null) UsageStrip(view, onClick = { about = true })
-        // Every message passes the command interpreter first (#204): what is to be done is done
-        // (shown as a card with Undo), what is talk goes on to the coach. The interpreter gets
-        // the coach's last answer as context only, so "yes, add it" can be resolved; an action
-        // never comes from the coach itself. A request the interpreter could not answer (no
-        // connection, not understood) is plain talk.
-        val languageTag = appLocale().toLanguageTag()
-        val route: ((String) -> Unit)? = hooks?.let { known ->
-            { text ->
-                val said = chat.state.value.messages.lastOrNull { !it.fromOwner && it.text.isNotBlank() }?.text
-                val last = chat.state.value.messages.lastOrNull()?.key
-                val id = System.nanoTime()
-                lateinit var act: CoachAct
-                val ask = Ask(
-                    launch = core::inBackground,
-                    hooks = known,
-                    languageTag = { languageTag },
-                    perform = known.perform,
-                    onTalk = { talk -> core.askCoach(talk) },
-                    coachSaid = { said },
-                    onFailed = { whole, _ ->
-                        core.coachActs.remove(act)
-                        core.askCoach(whole)
-                        true
-                    },
-                )
-                act = CoachAct(id, last, text.trim(), ask)
-                core.coachActs.add(act)
-                while (core.coachActs.size > MAX_ACTS) core.coachActs.removeAt(0)
-                ask.send(text)
-            }
-        }
-        // A message that was only talk leaves no card: its bubble in the conversation is the message.
-        val acts = core.coachActs.filter { act ->
-            val phase = act.ask.phase
-            phase !is AskPhase.Answered || CommandBar.shows(phase.answer)
-        }
-        ConversationPane(
-            core, chat, onPair = onPair, onSessions = onSessions, onSwitch = onSwitch, modes = false, empty = { CoachEmpty(view, it) },
-            route = route, acts = acts,
-        )
+        // Since #211 a message goes straight to the coach, which remembers the whole
+        // conversation and works in the memory itself; the interpreter of #204 no longer
+        // stands in front of it. What a turn changed is taken back under its answer, and the
+        // lists read again when a turn changed something.
+        val changed = view?.lastChanges?.undo
+        androidx.compose.runtime.LaunchedEffect(changed) { if (changed != null) core.reloadAll() }
+        ConversationPane(core, chat, onPair = onPair, onSessions = onSessions, onSwitch = onSwitch, modes = false, empty = { CoachEmpty(view, it) })
     }
     if (about && view != null && !locked) {
         CoachSheet(
             view = view,
             canTidy = view.started && state.canSend,
+            onAuto = chat::setAuto,
             onTidy = {
                 about = false
                 confirmTidy = true
@@ -231,10 +201,18 @@ private fun ColumnScope.CoachEmpty(view: CoachChatView?, onPrompt: (String) -> U
 
 /** Usage today and this week, how full the conversation is, what tidying up does, and the summary so far. */
 @Composable
-private fun CoachSheet(view: CoachChatView, canTidy: Boolean, onTidy: () -> Unit, onDismiss: () -> Unit) {
+private fun CoachSheet(view: CoachChatView, canTidy: Boolean, onAuto: (Boolean) -> Unit, onTidy: () -> Unit, onDismiss: () -> Unit) {
     val colors = LifeTheme.colors
     val locale = appLocale()
     SheetFrame(stringResource(R.string.coach_about), onDismiss) {
+        // What the coach may do here (#211) and its auto mode (#212).
+        SheetHeading(stringResource(R.string.coach_work))
+        Text(stringResource(if (view.canChange) R.string.coach_work_note else R.string.coach_work_off_note), style = LifeType.small, color = colors.muted)
+        if (view.canChange) {
+            AutoToggle(view.auto, enabled = true, onChange = onAuto)
+            Text(stringResource(R.string.chat_auto_note), style = LifeType.small, color = colors.muted)
+        }
+
         SheetHeading(stringResource(R.string.coach_usage_chat))
         UsageLine(stringResource(R.string.models_today), view.usage.today)
         UsageLine(stringResource(R.string.models_week), view.usage.week)
@@ -280,6 +258,3 @@ private fun SheetHeading(text: String) {
             .semantics { heading() },
     )
 }
-
-/** The cards of interpreted coach messages kept on the phone (they live until the app ends). */
-private const val MAX_ACTS = 30

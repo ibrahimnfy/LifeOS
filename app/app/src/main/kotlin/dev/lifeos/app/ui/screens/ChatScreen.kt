@@ -308,6 +308,8 @@ internal fun ColumnScope.ConversationPane(
             capable = state.capable,
             enabled = state.phase == ChatPhase.IDLE,
             onChange = chat::setCapable,
+            auto = state.auto,
+            onAuto = chat::setAuto,
             model = state.choice.label(modelChoices).ifEmpty { stringResource(R.string.chat_model_default) },
             onModel = { pickingModel = true },
             // A conversation without a message yet is no session on the computer.
@@ -448,6 +450,8 @@ private fun ColumnScope.Thread(core: LifeOsCore, state: ChatState, chat: Chat, o
             }
             // This answer's switch started another chat (#187): it continued there.
             message.continuedIn?.let { ContinuedInLine(it, onSwitch) }
+            // Coach (#211): what its newest turn changed in the memory can be taken back here.
+            if (message === answer && state.phase == ChatPhase.IDLE) state.coach?.lastChanges?.let { CoachChangesRow(core, chat, it) }
         }
         actsAfter(message.key)
     }
@@ -554,7 +558,11 @@ private fun renewedLine(tidied: CoachCompacted?): String = when {
  * commands inside the guardrails, and asks here before a deletion and the like.
  */
 @Composable
-private fun ModeRow(capable: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit, model: String, onModel: () -> Unit, onSession: (() -> Unit)? = null) {
+private fun ModeRow(
+    capable: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit, model: String, onModel: () -> Unit, onSession: (() -> Unit)? = null,
+    /** Auto mode (#212), offered while changes are allowed: approval cards are answered by themselves. */
+    auto: Boolean = false, onAuto: (Boolean) -> Unit = {},
+) {
     val colors = LifeTheme.colors
     val label = stringResource(R.string.chat_mode_toggle)
     val modelLabel = stringResource(R.string.chat_model_label, model)
@@ -606,6 +614,7 @@ private fun ModeRow(capable: Boolean, enabled: Boolean, onChange: (Boolean) -> U
                 )
             }
         }
+        if (capable) AutoToggle(auto, enabled, onAuto)
         if (onSession != null) {
             Spacer(Modifier.weight(1f))
             val sessionLabel = stringResource(R.string.session_menu)
@@ -621,7 +630,43 @@ private fun ModeRow(capable: Boolean, enabled: Boolean, onChange: (Boolean) -> U
             }
         }
       }
-        if (capable) Text(text = stringResource(R.string.chat_mode_capable_note), style = LifeType.small, color = colors.muted)
+        if (capable) {
+            Text(
+                text = stringResource(if (auto) R.string.chat_auto_note else R.string.chat_mode_capable_note),
+                style = LifeType.small,
+                color = colors.muted,
+            )
+        }
+    }
+}
+
+/** The auto mode switch (#212) as a pill: on, the computer answers approval cards itself. */
+@Composable
+internal fun AutoToggle(auto: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = LifeTheme.colors
+    val label = stringResource(R.string.chat_auto_toggle)
+    Box(
+        modifier = Modifier
+            .heightIn(min = LifeDimens.minTouch)
+            .clip(RoundedCornerShape(50))
+            .toggleable(value = auto, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .border(1.5.dp, if (auto) colors.warn else colors.divider, RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.size(8.dp).background(if (auto) colors.warn else colors.muted, CircleShape))
+            Text(
+                text = stringResource(if (auto) R.string.chat_auto_on else R.string.chat_auto_off),
+                style = LifeType.label,
+                color = if (enabled) colors.text else colors.muted,
+            )
+        }
     }
 }
 
@@ -679,6 +724,37 @@ private fun AssistantBubble(message: ChatMessage, cutOff: Boolean, writing: Bool
     }
 }
 
+/** "The coach changed 3 files · Undo" under the coach's newest answer (#211). */
+@Composable
+private fun CoachChangesRow(core: LifeOsCore, chat: Chat, changes: dev.lifeos.app.data.CoachChanges) {
+    val colors = LifeTheme.colors
+    val snackbar = dev.lifeos.app.ui.components.LocalSnackbar.current
+    val undone = stringResource(R.string.coach_changes_undone)
+    val failed = stringResource(R.string.coach_changes_undo_failed)
+    var working by remember(changes.undo) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = pluralStringResource(R.plurals.coach_changes, changes.files.coerceAtLeast(1), changes.files.coerceAtLeast(1)),
+            style = LifeType.small,
+            color = colors.muted,
+            modifier = Modifier.weight(1f),
+        )
+        LinkAction(stringResource(R.string.action_undo), enabled = !working, onClick = {
+            working = true
+            chat.undoCoachChanges { worked ->
+                working = false
+                // The lists read again: the tasks and notes are as they were before the turn.
+                if (worked) core.reloadAll()
+                snackbar(if (worked) undone else failed)
+            }
+        })
+    }
+}
+
 /** The copy control of one message, a little under its bubble. */
 @Composable
 private fun CopyMessage(text: String) {
@@ -697,6 +773,19 @@ private fun AnswerWithFiles(core: LifeOsCore, message: ChatMessage, cutOff: Bool
             color = LifeTheme.colors.warn,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+    // What auto mode approved in this answer's run (#212): said under the answer, command by command.
+    if (message.autoApproved.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = pluralStringResource(R.plurals.chat_auto_approved, message.autoApproved.size, message.autoApproved.size),
+                style = LifeType.small,
+                color = LifeTheme.colors.warn,
+            )
+            message.autoApproved.forEach { command ->
+                Text(text = command, style = LifeType.small, color = LifeTheme.colors.muted, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+        }
     }
     message.files.forEach { FileCard(core, it) }
 }

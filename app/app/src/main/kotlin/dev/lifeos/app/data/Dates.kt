@@ -94,9 +94,14 @@ object TaskLists {
         val marked = AssignmentMarks.closedTaskMarkers(outbox)
         return tasks.filter { !it.done && it.id !in ticked && it.id !in justTicked && it.assignment?.trim() !in marked }.map { task ->
             val edited = pendingEdit(task.id, outbox)?.let { task.copy(title = it.text, due = it.due) } ?: task
-            pendingNote(task.id, outbox)?.let { edited.copy(note = TaskNote.of(it.note)) } ?: edited
+            val noted = pendingNote(task.id, outbox)?.let { edited.copy(note = TaskNote.of(it.note)) } ?: edited
+            // The label of its latest waiting edit that changes the label (#213).
+            pendingLabel(task.id, outbox)?.let { noted.copy(project = it.label?.let(TaskLabels::id)) } ?: noted
         }
     }
+
+    private fun pendingLabel(taskId: String, outbox: List<OutboxItem>): OutboxItem? =
+        outbox.lastOrNull { it.kind == OutboxItem.Kind.TASK_EDIT && it.taskId == taskId && it.state != OutboxItem.State.FAILED && it.label != null }
 
     /** The latest waiting edit of a task that changes its note (a refused one does not count). */
     private fun pendingNote(taskId: String, outbox: List<OutboxItem>): OutboxItem? =

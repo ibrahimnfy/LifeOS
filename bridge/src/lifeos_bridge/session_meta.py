@@ -35,6 +35,9 @@ DEFAULTS = {
     # itself: every message still says its own mode, and every capable run passes the
     # same checks (``permission``, ``capable.require_available``).
     "capable": False,
+    # Auto mode (#212): the owner's standing yes to the approval cards of this chat's
+    # runs. What is never allowed stays refused; off for every new chat.
+    "auto": False,
 }
 CHOICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}")
 
@@ -82,7 +85,9 @@ def update_session(session_id: str, changes: dict) -> dict:
     """Apply ``title``, ``pinned``, ``notify_replies`` and the choices; ``None`` clears."""
     unknown = set(changes) - set(DEFAULTS)
     if unknown or not changes:
-        raise bad("allowed fields: title, pinned, notify_replies, model, effort, skills, capable")
+        raise bad(
+            "allowed fields: title, pinned, notify_replies, model, effort, skills, capable, auto"
+        )
     data = load()
     entry = _entry(data["sessions"].get(session_id))
     if "title" in changes:
@@ -94,7 +99,7 @@ def update_session(session_id: str, changes: dict) -> dict:
             if value is not None and (not isinstance(value, str) or not CHOICE.fullmatch(value)):
                 raise bad(f"`{choice}` must be a name or null")
             entry[choice] = value
-    for flag in ("pinned", "notify_replies", "skills", "capable"):
+    for flag in ("pinned", "notify_replies", "skills", "capable", "auto"):
         if flag in changes:
             if not isinstance(changes[flag], bool):
                 raise bad(f"`{flag}` must be true or false")
@@ -124,6 +129,7 @@ def describe(info: SessionInfo, *, in_use: bool, data: dict) -> dict:
     item["effort"] = entry["effort"]
     item["skills"] = entry["skills"]
     item["capable"] = entry["capable"]
+    item["auto"] = entry["auto"]
     return item
 
 

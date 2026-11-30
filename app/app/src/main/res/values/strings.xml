@@ -1290,4 +1290,39 @@
     <string name="settings_home_reset">Reset the tile layout</string>
     <string name="settings_home_reset_done">The tiles are back at their first places.</string>
     <string name="command_result_home_style">Home style changed</string>
+
+    <!-- Fourteenth round: task groups (#213), auto mode (#212), the working coach (#211) -->
+    <string name="tasks_labels">Groups</string>
+    <string name="tasks_this_week">This week</string>
+    <string name="tasks_later">Later</string>
+    <plurals name="tasks_label_count">
+        <item quantity="one">%d task</item>
+        <item quantity="other">%d tasks</item>
+    </plurals>
+    <string name="tasks_label_nearest">next: %1$s</string>
+    <string name="tasks_label_empty">No open tasks in this group.</string>
+    <string name="tasks_add_label">Group</string>
+    <string name="task_label_none">No group</string>
+    <string name="task_label">Group: %1$s</string>
+    <string name="task_label_pick">Pick a group</string>
+    <string name="task_label_new">New group</string>
+    <string name="task_label_add">Use</string>
+    <string name="chat_auto_toggle">Answer approval requests automatically in this conversation</string>
+    <string name="chat_auto_on">Auto</string>
+    <string name="chat_auto_off">Ask me</string>
+    <string name="chat_auto_note">Auto mode: deleting, pushing, installing and commands that cannot be checked run without asking you. What is never allowed stays refused. Each one is listed under the answer.</string>
+    <plurals name="chat_auto_approved">
+        <item quantity="one">Auto mode approved %d command:</item>
+        <item quantity="other">Auto mode approved %d commands:</item>
+    </plurals>
+    <string name="coach_mode_working">Can change your memory</string>
+    <string name="coach_work">What the coach can do</string>
+    <string name="coach_work_note">The coach adds, edits and removes tasks, notes and calendar entries itself and can research on the web. It writes only in your memory folder. What a turn changed can be undone under its answer.</string>
+    <string name="coach_work_off_note">The coach is read-only right now: the computer’s safety check for runs that change files has not passed.</string>
+    <plurals name="coach_changes">
+        <item quantity="one">The coach changed %d file in your memory</item>
+        <item quantity="other">The coach changed %d files in your memory</item>
+    </plurals>
+    <string name="coach_changes_undone">The coach’s changes were undone</string>
+    <string name="coach_changes_undo_failed">Could not undo: the same places changed since, or the computer did not answer</string>
 </resources>

@@ -43,6 +43,11 @@ data class OutboxItem(
      * stored before notes existed never touches one).
      */
     val note: String? = null,
+    /**
+     * A task's label by its name (#213). A new task: its label (null or blank: none). A task
+     * edit: blank removes the label, other text sets it, null leaves it as it is.
+     */
+    val label: String? = null,
     /** A new note's reminder (#185): the time with its offset, and the phone's zone name ([zone]). */
     val remindAt: String? = null,
     val zone: String? = null,
@@ -211,16 +216,16 @@ class Outbox(
      * note must replace the first: the first one changes the id the second would aim at).
      * False if the item is on its way, needs a look, or is gone. [unsentOnly]: also false once
      * an attempt may have reached the computer (a new task is stored there under its first
-     * title, and a repeat with another title would be refused, #167). [note] (a task's, #170):
-     * null keeps the item's note as it is.
+     * title, and a repeat with another title would be refused, #167). [note] (a task's, #170)
+     * and [label] (#213): null keeps the item's own.
      */
-    fun revise(id: String, text: String, due: String? = null, unsentOnly: Boolean = false, note: String? = null): Boolean {
+    fun revise(id: String, text: String, due: String? = null, unsentOnly: Boolean = false, note: String? = null, label: String? = null): Boolean {
         fun open(item: OutboxItem) = !item.sending && item.state == OutboxItem.State.WAITING && (!unsentOnly || item.attempts == 0)
         val item = state.value.firstOrNull { it.id == id } ?: return false
         if (!open(item)) return false
         var changed = false
         val stored = update { items ->
-            items.map { if (it.id == id && open(it)) it.copy(text = text, due = due, note = note ?: it.note).also { changed = true } else it }
+            items.map { if (it.id == id && open(it)) it.copy(text = text, due = due, note = note ?: it.note, label = label ?: it.label).also { changed = true } else it }
         }
         return stored && changed
     }

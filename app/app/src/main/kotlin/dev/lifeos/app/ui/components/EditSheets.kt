@@ -66,7 +66,8 @@ fun TaskSheet(
     lookName: String?,
     waiting: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String?, String) -> Unit,
+    /** Title, due date, note and the label's name (blank: none; unchanged when [labels] is null). */
+    onSave: (String, String?, String, String) -> Unit,
     onDone: () -> Unit,
     /** Delete the task (#197); null: not offered. */
     onDelete: (() -> Unit)? = null,
@@ -75,15 +76,21 @@ fun TaskSheet(
      * note, and under it Mark as done and Delete; there is no card to read first.
      */
     editFirst: Boolean = false,
+    /** The task's own label by its name (#213); null: none. */
+    label: String? = null,
+    /** The labels to pick from; null: the label cannot be changed here (a course's task). */
+    labels: List<String>? = null,
 ) {
     val colors = LifeTheme.colors
     var editing by rememberSaveable { mutableStateOf(editFirst) }
+    var labelText by rememberSaveable { mutableStateOf(label.orEmpty()) }
+    var labelling by rememberSaveable { mutableStateOf(false) }
     // The form's values; Cancel puts them back.
     var text by rememberSaveable { mutableStateOf(title) }
     var day by rememberSaveable { mutableStateOf(due) }
     var noteText by rememberSaveable { mutableStateOf(note.orEmpty()) }
     var picking by rememberSaveable { mutableStateOf(false) }
-    val changed = text.trim() != title || day != due || TaskNote.of(noteText) != TaskNote.of(note)
+    val changed = text.trim() != title || day != due || TaskNote.of(noteText) != TaskNote.of(note) || labelText != label.orEmpty()
 
     // One sheet: Edit changes what it shows, so the card does not close and open again.
     EditSheetFrame(if (editing) stringResource(R.string.task_edit_title) else title, onDismiss) {
@@ -109,11 +116,23 @@ fun TaskSheet(
                     SecondaryButton(text = stringResource(R.string.capture_due_clear), onClick = { day = null }, modifier = Modifier.weight(0.6f))
                 }
             }
+            if (labels != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(
+                        text = if (labelText.isEmpty()) stringResource(R.string.task_label_none) else stringResource(R.string.task_label, labelText),
+                        onClick = { labelling = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (labelText.isNotEmpty()) {
+                        SecondaryButton(text = stringResource(R.string.capture_due_clear), onClick = { labelText = "" }, modifier = Modifier.weight(0.6f))
+                    }
+                }
+            }
             TaskNoteField(noteText) { noteText = it }
             PrimaryButton(
                 text = stringResource(R.string.capture_save),
                 enabled = text.isNotBlank() && changed,
-                onClick = { onSave(text.trim(), day, noteText.trim()) },
+                onClick = { onSave(text.trim(), day, noteText.trim(), labelText) },
             )
             if (editFirst) {
                 // The edit page is the task's page: what the card offered stands under the form.
@@ -128,6 +147,7 @@ fun TaskSheet(
                         text = title
                         day = due
                         noteText = note.orEmpty()
+                        labelText = label.orEmpty()
                         editing = false
                     },
                 )
@@ -168,6 +188,54 @@ fun TaskSheet(
             picking = false
         }
     }
+    if (labelling && labels != null) {
+        LabelPicker(labels = labels, current = labelText.ifEmpty { null }, onDismiss = { labelling = false }) {
+            labelText = it.orEmpty()
+            labelling = false
+        }
+    }
+}
+
+/**
+ * Pick a task's label (#213): one of the labels in use, or a new one by its name. [onPick]
+ * hears the name, or null for no label.
+ */
+@Composable
+fun LabelPicker(labels: List<String>, current: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+    val colors = LifeTheme.colors
+    var text by rememberSaveable { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bg,
+        title = { Text(stringResource(R.string.task_label_pick), style = LifeType.sectionTitle, color = colors.text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                labels.forEach { name ->
+                    SecondaryButton(text = if (name == current) "✓ $name" else name, onClick = { onPick(name) }, modifier = Modifier.fillMaxWidth())
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = dev.lifeos.app.data.TaskLabels.typed(it) },
+                    label = { Text(stringResource(R.string.task_label_new)) },
+                    singleLine = true,
+                    textStyle = LifeType.body,
+                    shape = RoundedCornerShape(16.dp),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                enabled = dev.lifeos.app.data.TaskLabels.id(text) != null,
+                onClick = { onPick(text.trim()) },
+            ) { Text(stringResource(R.string.task_label_add)) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
 }
 
 /** A labelled block of the task card: the owner's note, or the coach's next step. */

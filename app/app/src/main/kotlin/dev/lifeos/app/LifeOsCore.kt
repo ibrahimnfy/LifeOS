@@ -444,7 +444,7 @@ class LifeOsCore(private val app: Application) {
                     noteDeletions.retarget(LocalItems.PREFIX + item.id, id)
                 }
             }
-            OutboxItem.Kind.TASK -> api.addTask(item.text, item.due, item.clientId, item.note).let { saved ->
+            OutboxItem.Kind.TASK -> api.addTask(item.text, item.due, item.clientId, item.note, item.label).let { saved ->
                 val task = saved.task()
                 if (task != null && item.clientId != null) confirmed.add(Confirmed(item.clientId!!, System.currentTimeMillis(), task = task))
                 if (task != null) taskConfirmed(LocalItems.PREFIX + item.id, task.id)
@@ -452,7 +452,7 @@ class LifeOsCore(private val app: Application) {
             OutboxItem.Kind.COMPLETE -> toTask(checkNotNull(item.taskId)) { api.completeTask(it) }
             OutboxItem.Kind.EVENT_CREATE -> api.createEvent(checkNotNull(item.event))
             OutboxItem.Kind.EVENT_UPDATE -> api.updateEvent(checkNotNull(item.eventId), checkNotNull(item.event))
-            OutboxItem.Kind.TASK_EDIT -> toTask(checkNotNull(item.taskId)) { api.editTask(it, item.text, item.due, item.note) }
+            OutboxItem.Kind.TASK_EDIT -> toTask(checkNotNull(item.taskId)) { api.editTask(it, item.text, item.due, item.note, item.label) }
             OutboxItem.Kind.NOTE_EDIT -> {
                 val before = checkNotNull(item.noteId)
                 // The note has a new id now: a deletion queued behind the edit follows it (#184).
@@ -765,7 +765,11 @@ class LifeOsCore(private val app: Application) {
      * note may carry a reminder ([remindAt], #185): the computer notifies at that time, also when
      * the note reached it late (a time that passed meanwhile fires at once).
      */
-    suspend fun capture(note: Boolean, text: String, due: String?, taskNote: String? = null, remindAt: java.time.ZonedDateTime? = null): Boolean = submit(
+    suspend fun capture(
+        note: Boolean, text: String, due: String?, taskNote: String? = null, remindAt: java.time.ZonedDateTime? = null,
+        /** A new task's label by its name (#213); null: none. */
+        label: String? = null,
+    ): Boolean = submit(
         OutboxItem(
             newItemId(),
             if (note) OutboxItem.Kind.NOTE else OutboxItem.Kind.TASK,
@@ -773,6 +777,7 @@ class LifeOsCore(private val app: Application) {
             text = text,
             due = if (note) null else due,
             note = if (note) null else TaskNote.of(taskNote),
+            label = label?.trim()?.takeIf { !note && it.isNotEmpty() },
             remindAt = remindAt?.takeIf { note }?.withNano(0)?.format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME),
             zone = remindAt?.takeIf { note }?.zone?.id?.takeIf { it.contains('/') },
         ),
@@ -789,6 +794,20 @@ class LifeOsCore(private val app: Application) {
             // Something was written: the screens read again.
             if (answer.results.any { it.ok && it.undo != null }) reloadState.value++
         }
+    }
+
+    /** Something on the computer changed outside the lists' own writes (the coach's work, its undo): they read again. */
+    fun reloadAll() {
+        reloadState.value++
+    }
+
+    private val labelNamesState = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** The names of the task labels the computer told last (#213), by id; kept while the app runs. */
+    val labelNames: StateFlow<Map<String, String>> = labelNamesState
+
+    fun rememberLabels(labels: List<dev.lifeos.app.data.TaskLabel>) {
+        labelNamesState.value = labelNamesState.value + labels.associate { it.id to it.name }
     }
 
     /** Work that must not end with the screen that started it (a request of the coach or the home's bar). */
@@ -839,16 +858,19 @@ class LifeOsCore(private val app: Application) {
      * may have arrived already (an attempt without an answer), gets the edit right after it.
      * The note is sent only when it differs from the one [task] shows (see [TaskNote.change]).
      */
-    suspend fun editTask(task: Task, title: String, due: String?, note: String? = null): Boolean {
+    suspend fun editTask(task: Task, title: String, due: String?, note: String? = null, label: String? = null): Boolean {
         val id = taskIdNow(task.id)
         val noteChange = TaskNote.change(task.note, note)
+        // [label] (#213): null leaves the label as it is, blank removes it, a name sets it.
         if (LocalItems.isWaiting(id)) {
             val own = id.removePrefix(LocalItems.PREFIX)
-            if (outbox.revise(own, title, due, unsentOnly = true, note = noteChange)) return sendWaiting(own)
+            if (outbox.revise(own, title, due, unsentOnly = true, note = noteChange, label = label)) return sendWaiting(own)
         }
         val waiting = TaskLists.pendingEdit(id, outbox.items.value)
-        if (waiting != null && outbox.revise(waiting.id, title, due, note = noteChange)) return sendWaiting(waiting.id)
-        return submit(OutboxItem(newItemId(), OutboxItem.Kind.TASK_EDIT, System.currentTimeMillis(), text = title, due = due, taskId = id, note = noteChange))
+        if (waiting != null && outbox.revise(waiting.id, title, due, note = noteChange, label = label)) return sendWaiting(waiting.id)
+        return submit(
+            OutboxItem(newItemId(), OutboxItem.Kind.TASK_EDIT, System.currentTimeMillis(), text = title, due = due, taskId = id, note = noteChange, label = label),
+        )
     }
 
     /**
